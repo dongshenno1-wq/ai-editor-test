@@ -15,6 +15,9 @@
   var spaceDown = false;
   var undoStack = [], redoStack = [];
   var toastTimer = null;
+  /* 字体库在 edit.html 的 #prop-font 里分组列出（开源字体，Google Fonts 加载）。
+     lastFont 记住上次选的字体，新增文字沿用；默认思源黑体。 */
+  var lastFont = "'Noto Sans SC',sans-serif";
 
   function toast(msg) {
     var t = $('#toast');
@@ -455,9 +458,16 @@
       $('#prop-fontsize').value = parseFloat(el.getAttribute('font-size')) || 24;
       $('#prop-bold').checked = (+el.getAttribute('font-weight') >= 700) ||
         el.getAttribute('font-weight') === 'bold';
-      var fam = el.getAttribute('font-family') || '';
-      $('#prop-font').value = /Thai/.test(fam)
-        ? "'Noto Sans Thai',sans-serif" : "'Noto Sans SC',sans-serif";
+      /* 按元素当前的 font-family 首选字体名，在字体库下拉里找到对应项 */
+      var famName = (el.getAttribute('font-family') || '')
+        .split(',')[0].replace(/['"]/g, '').trim().toLowerCase();
+      var fontSel = $('#prop-font'), matched = null;
+      for (var i = 0; i < fontSel.options.length; i++) {
+        var optName = fontSel.options[i].value
+          .split(',')[0].replace(/['"]/g, '').trim().toLowerCase();
+        if (optName === famName) { matched = fontSel.options[i].value; break; }
+      }
+      fontSel.value = matched || lastFont;
     }
     $('#prop-fill').value = rgbToHex(el.getAttribute('fill') ||
       getComputedStyle(el).fill);
@@ -472,6 +482,7 @@
   });
   $('#prop-text').addEventListener('change', propChanged);
   $('#prop-font').addEventListener('change', function () {
+    lastFont = this.value;
     if (selected) { selected.setAttribute('font-family', this.value); propChanged(); }
   });
   $('#prop-fontsize').addEventListener('input', function () {
@@ -548,7 +559,7 @@
     var t = document.createElementNS(SVGNS, 'text');
     t.setAttribute('x', c.x); t.setAttribute('y', c.y);
     t.setAttribute('text-anchor', 'middle');
-    t.setAttribute('font-family', "'Noto Sans SC',sans-serif");
+    t.setAttribute('font-family', lastFont);
     t.setAttribute('font-size', 48);
     t.setAttribute('font-weight', '700');
     t.setAttribute('fill', '#111827');
@@ -964,6 +975,37 @@
       toast('只支持 .ai / .pdf / .svg 源文件');
     }
   });
+
+  /* 下载示例源文件：samples/ 下的 base64 分片拼回 PDF 兼容版 .ai，
+     供「上传源文件」测试（下载后选这个文件上传，应转成可编辑图层）。 */
+  $('#btn-download-sample').onclick = function () {
+    var btn = this;
+    setBusy(btn, true, '⏳ 正在准备示例…');
+    var parts = [];
+    function fetchPart(i) {
+      var name = 'samples/sample-ad.ai.b64.part' +
+        (i < 10 ? '0' + i : i) + '.txt';
+      return fetch(name).then(function (res) {
+        if (!res.ok) {
+          if (i === 0) throw new Error('示例源文件取不到，请确认页面是通过网址打开的');
+          return null;
+        }
+        return res.text().then(function (t) {
+          parts.push(t.trim());
+          return fetchPart(i + 1);
+        });
+      });
+    }
+    fetchPart(0).then(function () {
+      var bin = atob(parts.join(''));
+      var bytes = new Uint8Array(bin.length);
+      for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      download(new Blob([bytes], { type: 'application/pdf' }), '示例广告.ai');
+      toast('已下载「示例广告.ai」，再点「上传源文件」选它测试');
+    }).catch(function (err) {
+      toast(err.message || '示例源文件下载失败');
+    }).then(function () { setBusy(btn, false); });
+  };
 
   /* ---------- 导出 ---------- */
   function download(blob, name) {

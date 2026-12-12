@@ -13,6 +13,13 @@ button {
 button:hover { background: #374151; }
 button.pri { background: #b91c1c; border-color: #991b1b; color: #fff; }
 button.pri:hover { background: #dc2626; }
+/* 上传源文件：主按钮，醒目一些，别漏看 */
+button.pri-blue {
+  background: #2563eb; border-color: #1d4ed8; color: #fff;
+  font-weight: 700; font-size: 15px; padding: 7px 16px;
+  box-shadow: 0 2px 10px rgba(37, 99, 235, .45);
+}
+button.pri-blue:hover { background: #3b82f6; }
 button.danger { color: #fca5a5; }
 button.mini { padding: 2px 8px; font-size: 12px; }
 button:disabled { opacity: .5; cursor: wait; }

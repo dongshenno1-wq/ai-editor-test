@@ -39,6 +39,11 @@
   把第一页转成 SVG 载入（多画板先开第 1 个并提示总数）；
   转换失败时退回把页面渲染成高清图作锁定「参考图层」，可在上面加内容。
   不是 PDF 兼容版的 AI 测试版打不开，正式版由服务器用 Inkscape 转换。
+- **示例源文件（测试上传用）**：工具栏「⬇ 下载示例源文件」会下载
+  `示例广告.ai`（PDF 兼容版，600×900 画板，色块+徽章+英文文字）。
+  测试方法：先下载它，再点「⬆ 上传源文件」选这个文件，
+  应转成可编辑图层载入画布，文字和图形都能选中修改。
+  示例文件以 base64 分片存在 `samples/` 下，页面拼回后下载。
 - **保存源文件**：把画布渲染成 PDF，存为 `广告源文件.ai`
   （PDF 兼容版，Illustrator 可打开；画板单位按 mm 计）。
   测试版在浏览器用 jsPDF + svg2pdf 生成，文字字体为回退字体，
@@ -53,8 +58,21 @@
   顶部手柄旋转（Shift 吸附 15°）。Delete 删除，Ctrl/Cmd+D 复制，
   方向键微调，Esc 取消选中。
 - **图层面板**：显示/隐藏、锁定/解锁、↑↓ 调序、点击选中。
-- **文字**：新增、双击改内容，属性面板改字号/颜色/加粗，
-  字体可选 Noto Sans SC / Noto Sans Thai。
+- **文字**：新增、双击改内容，属性面板改字号/颜色/加粗/字体，
+  新增文字沿用上次选的字体，默认思源黑体。
+- **字体库（文字包）**：内置开源字体库，经 Google Fonts 加载，
+  属性面板字体下拉按中文 / 泰文 / 英文展示分组：
+  - 中文：思源黑体 Noto Sans SC、思源宋体 Noto Serif SC、
+    思源黑体繁 Noto Sans TC、站酷庆科黄油体、站酷快乐体、
+    马善政毛笔体、之芒行书。
+  - 泰文：Noto Sans Thai、Sarabun、Kanit、Prompt、Mitr。
+  - 英文展示：Roboto、Open Sans、Lato、Montserrat、Poppins、
+    Oswald、Anton、Bebas Neue、Archivo Black、Playfair Display、
+    Merriweather、Pacifico。
+  - 说明：Illustrator 自带的 Adobe 字体是商业字体，
+    不能下载打包或发布到网站上，所以这里用的是全部开源协议的
+    字体库替代，覆盖中文/泰文/英文和常用展示风格。
+    正式版在服务器出图时，可以用你电脑/服务器上已经有授权的字体。
 - **图形库**：读素材库的素材（内置 + 上传），点击插入；
   在编辑页上传的素材也会写回素材库。
 - **抠图**：上传图片并抠图，或选中图片后点属性面板「抠图」，
@@ -77,7 +95,7 @@
 1. 在 GitHub 新建一个仓库（例如 `ai-editor-test`）。
 2. 把本目录下所有文件上传到仓库根目录
    （`index.html`、`edit.html`、`css/`、`js/`、`assets/`、`models/`、
-   `README.md`），保持目录结构不变。
+   `samples/`、`README.md`），保持目录结构不变。
 3. 打开仓库 **Settings → Pages**，Source 选 **Deploy from a branch**，
    Branch 选 `main`、目录选 `/ (root)`，保存。
 4. 等一两分钟，页面地址就是
@@ -93,6 +111,8 @@
 - onnxruntime-web：MIT，经 CDN 加载。
 - PDF.js：Apache-2.0，经 CDN 加载（测试版 AI/PDF 转换）。
 - jsPDF：MIT；svg2pdf.js：MIT，经 CDN 加载（测试版保存源文件）。
-- Noto Sans SC / Noto Sans Thai 字体：SIL OFL 1.1，经 Google Fonts 加载。
+- 字体库（Noto、站酷、Sarabun、Kanit、Roboto、Montserrat 等 24 款）：
+  全部开源协议（多为 SIL OFL 1.1 / Apache-2.0），经 Google Fonts 加载，
+  不含任何 Adobe/Illustrator 自带商业字体。
   导出 PNG 时浏览器不会把网页字体嵌入 SVG 图片，PNG 文字可能回退系统字体；
   正式版在服务器出图时会带字体，不受此限。
