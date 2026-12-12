@@ -28,10 +28,35 @@
     var s = Math.round(255 * clamp01(v)).toString(16);
     return s.length < 2 ? '0' + s : s;
   }
+  // CMYK -> RGB 用印刷配置文件近似（Japan Color / FOGRA 类）三线性插值，
+  // 而不是朴素 (1-c)(1-k) 公式：纯青 100% 在 Illustrator 里显示为
+  // #00a1e9 蓝、纯红 (0,1,1,0) 为 #e60013，朴素公式会给出刺眼的
+  // #00ffff / #ff0000，与原稿观感差很多。角点值取典型印刷配置文件。
+  var CMYK_CORNERS = {
+    // [c,m,y] 角点 -> RGB
+    '000': [255, 255, 255], '100': [0, 161, 233], '010': [228, 0, 127],
+    '001': [255, 237, 0], '110': [0, 0, 145], '101': [0, 166, 81],
+    '011': [230, 0, 19], '111': [29, 29, 27]
+  };
+  function cmykToRgb(c, m, y, k) {
+    c = clamp01(c); m = clamp01(m); y = clamp01(y); k = clamp01(k);
+    var out = [0, 0, 0];
+    for (var ci = 0; ci <= 1; ci++) for (var mi = 0; mi <= 1; mi++)
+      for (var yi = 0; yi <= 1; yi++) {
+        var w = (ci ? c : 1 - c) * (mi ? m : 1 - m) * (yi ? y : 1 - y);
+        if (!w) continue;
+        var corner = CMYK_CORNERS['' + ci + mi + yi];
+        out[0] += w * corner[0]; out[1] += w * corner[1];
+        out[2] += w * corner[2];
+      }
+    // K 向纯黑压暗（富黑近似：保留一点底色色相）
+    var f = 1 - k;
+    return [out[0] * f, out[1] * f, out[2] * f];
+  }
   function cmykToHex(c, m, y, k) {
-    return '#' + hex2((1 - clamp01(c)) * (1 - clamp01(k))) +
-      hex2((1 - clamp01(m)) * (1 - clamp01(k))) +
-      hex2((1 - clamp01(y)) * (1 - clamp01(k)));
+    var rgb = cmykToRgb(c, m, y, k);
+    return '#' + hex2(rgb[0] / 255) + hex2(rgb[1] / 255) +
+      hex2(rgb[2] / 255);
   }
   function grayToHex(g) { var v = hex2(1 - clamp01(g)); return '#' + v + v + v; }
   function rgbToHex(r, g, b) { return '#' + hex2(r) + hex2(g) + hex2(b); }
@@ -302,11 +327,10 @@
     var d = img.data, n = outW * outH;
     for (var i = 0; i < n; i++) {
       var r, g, b;
-      if (comp === 4) {           // CMYK（Adobe 值，0=无墨）
-        var k = this.chan[3][i];
-        r = 255 - Math.min(255, this.chan[0][i] + k);
-        g = 255 - Math.min(255, this.chan[1][i] + k);
-        b = 255 - Math.min(255, this.chan[2][i] + k);
+      if (comp === 4) {           // CMYK（Adobe 值，0=无墨）走配置文件近似
+        var rgb = cmykToRgb(this.chan[0][i] / 255, this.chan[1][i] / 255,
+          this.chan[2][i] / 255, this.chan[3][i] / 255);
+        r = rgb[0]; g = rgb[1]; b = rgb[2];
       } else if (comp === 3) {
         r = this.chan[0][i]; g = this.chan[1][i]; b = this.chan[2][i];
       } else if (comp === 1) {
@@ -347,7 +371,7 @@
 
   /* ---------------- 解析器状态机 ---------------- */
   var KNOWN_IGNORED = {};
-  ('As Ae A XW Xd XR O D R Np NP gs ri i M J j d w XP XG XN Xh XH N AE ' +
+  ('As Ae A XW Xd XR O R Np NP gs ri i M J j d w XP XG XN Xh XH N AE ' +
    'Bn Pg Pb PB E Ap Bh showpage annotatepage grestore gsave setoverprint ' +
    'Xw Xy Br Bs Bd BD').split(' ').forEach(function (op) {
     KNOWN_IGNORED[op] = true;
@@ -407,6 +431,8 @@
     this.extent = [Infinity, Infinity, -Infinity, -Infinity];
     this.textState = null;
     this.skipSymbolDepth = 0;
+    this.compoundStack = [];   // *u 复合路径缓冲帧
+    this.nextHole = false;     // D=1 标记下一条子路径为复合路径的洞
     // 增量喂入的字节队列
     this.queue = [];
     this.queueHeadOff = 0;
@@ -676,7 +702,7 @@
     this.stack.length = 0;
   };
   Parser.prototype._ignoredOperands = function (op) {
-    if (['As', 'Ae', 'A', 'O', 'D', 'R', 'Xw', 'AE', 'XR', 'Bn', 'E',
+    if (['As', 'Ae', 'A', 'O', 'R', 'Xw', 'AE', 'XR', 'Bn', 'E',
          'gs', 'ri', 'i'].indexOf(op) >= 0) {
       this.pop();
     } else if (['XW', 'Xd', 'XG'].indexOf(op) >= 0) {
@@ -738,10 +764,62 @@
       if (this.gs.join) attrs['stroke-linejoin'] = { 1: 'round', 2: 'bevel' }[this.gs.join];
       if (this.gs.dash) attrs['stroke-dasharray'] = this.gs.dash;
     }
-    this.groupStack[this.groupStack.length - 1].appendChild(el('path', attrs));
+    // 复合路径（*u...*U）内的填充先缓冲：子路径中带 D=1 的是「洞」
+    // （如描边环的内圈、字母的计数器孔），逐条实填会把洞填成黑块。
+    // 在 *U 时把同色子路径合并成一条 even-odd 路径，洞自然镂空。
+    var frame = this.compoundStack[this.compoundStack.length - 1];
+    if (frame && fill &&
+        this.groupStack[this.groupStack.length - 1] === frame.group) {
+      frame.items.push({ d: d, attrs: attrs, hole: this.nextHole,
+        stroke: !!stroke });
+      if (this.nextHole) frame.hasHole = true;
+    } else {
+      if (fill && this.nextHole) attrs['fill-rule'] = 'evenodd';
+      this.groupStack[this.groupStack.length - 1]
+        .appendChild(el('path', attrs));
+    }
+    this.nextHole = false;
     this.count('paths');
     this.path = [];
     this.cur = this.subStart = null;
+  };
+  Parser.prototype._flushCompound = function (frame) {
+    if (!frame.items.length) return;
+    if (!frame.hasHole) {
+      frame.items.forEach(function (it) {
+        frame.group.appendChild(el('path', it.attrs));
+      });
+      return;
+    }
+    // 按填充色/不透明度合并（保持首次出现顺序）；描边单独保留
+    var order = [], byKey = {};
+    frame.items.forEach(function (it) {
+      var key = it.attrs.fill + '|' + (it.attrs['fill-opacity'] || '');
+      if (!byKey[key]) {
+        byKey[key] = { ds: [], attrs: it.attrs };
+        order.push(key);
+      }
+      byKey[key].ds.push(it.d);
+      if (it.stroke) {
+        var sa = { d: it.d, fill: 'none', stroke: it.attrs.stroke,
+          'stroke-width': it.attrs['stroke-width'] };
+        ['stroke-opacity', 'stroke-linecap', 'stroke-linejoin',
+         'stroke-dasharray'].forEach(function (k) {
+          if (it.attrs[k] !== undefined) sa[k] = it.attrs[k];
+        });
+        frame.group.appendChild(el('path', sa));
+      }
+    });
+    order.forEach(function (key) {
+      var g = byKey[key];
+      var attrs = { d: g.ds.join(''), fill: g.attrs.fill,
+        'fill-rule': 'evenodd' };
+      if (g.attrs['fill-opacity'] !== undefined) {
+        attrs['fill-opacity'] = g.attrs['fill-opacity'];
+      }
+      frame.group.appendChild(el('path', attrs));
+    });
+    this.count('compound_holes_merged');
   };
   Parser.prototype._pushGroup = function (attrs) {
     var g = el('g', attrs || {});
@@ -1020,10 +1098,19 @@
     },
     U: function () { this._popGroup(); },
     '*u': function () {
-      this._pushGroup({ 'class': 'compound' });
+      var g = this._pushGroup({ 'class': 'compound' });
+      this.compoundStack.push({ group: g, items: [], hasHole: false });
       this.count('compound_groups');
     },
-    '*U': function () { this._popGroup(); },
+    '*U': function () {
+      var frame = this.compoundStack.pop();
+      if (frame) this._flushCompound(frame);
+      this._popGroup();
+    },
+    // D=1：下一条子路径是复合路径的洞（内圈/计数器孔）；D=0 正常
+    D: function () {
+      this.nextHole = this.popNums(1)[0] === 1;
+    },
     Lb: function () {
       this.stack.length = 0;
       var g = this._pushGroup({ 'class': 'layer' });
