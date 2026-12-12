@@ -1278,23 +1278,29 @@
     var ctx = canvas.getContext('2d');
     ctx.fillStyle = '#fff';
     ctx.fillRect(0, 0, canvas.width, canvas.height);
-    return page.render({ canvasContext: ctx, viewport: vp }).promise
+    var task = page.render({ canvasContext: ctx, viewport: vp });
+    return withTimeout(task.promise, timeoutCfg().thumbMs, '生成缩略图')
       .then(function () { return canvas.toDataURL('image/jpeg', 0.85); })
-      .catch(function () { return null; });
+      .catch(function () {
+        try { task.cancel(); } catch (e) { /* 已结束 */ }
+        return null;
+      });
   }
   // 转换失败原因分类（给用户看的中文短句 + 控制台诊断共用）
   function conversionReason(err, diag) {
     var msg = (err && err.message) || (diag && diag.message) || String(err || '');
     var category = (diag && diag.category) || '';
     var label;
-    if (/font|字体/i.test(msg)) label = '字体嵌入问题';
+    if ((err && err._category) === 'timeout' || category === 'timeout') label = '转换超时';
+    else if ((err && err._category) === 'too-complex' || category === 'too-complex') label = '内容太复杂';
+    else if (/font|字体/i.test(msg)) label = '字体嵌入问题';
     else if (category === 'empty' || /转换结果为空/.test(msg)) label = '内容为空';
     else if (category === 'parse') label = 'SVG 解析失败';
     else if (category === 'range') label = '内容范围异常';
     else if (/SVGGraphics 不可用/.test(msg)) label = '转换组件不可用';
     else label = '转换报错';
     return {
-      category: category || label,
+      category: category || (err && err._category) || label,
       label: label,
       message: msg.slice(0, 80)
     };
@@ -1335,12 +1341,61 @@
   var noticeClose = $('#conversion-notice-close');
   if (noticeClose) noticeClose.onclick = hideConversionNotice;
 
+  /* 打开源文件防卡死：每一级都有超时，绝不无限转圈。
+     单画板矢量转换 30 秒封顶（三轮尝试共享这个预算），超时/太复杂
+     直接退参考图（20 秒封顶），再失败给空白画板+诊断原因；
+     整个打开流程 120 秒看门狗兜底，超时作废本次打开并复位按钮。
+     window.__EDITOR_TIMEOUTS 可覆盖各档（测试用）。 */
+  var OPEN_TIMEOUTS = {
+    getDocumentMs: 30000, perArtboardMs: 30000, rasterMs: 20000,
+    thumbMs: 10000, privateParseMs: 90000, watchdogMs: 120000,
+    maxOperators: 150000
+  };
+  function timeoutCfg() {
+    var o = window.__EDITOR_TIMEOUTS || {}, out = {}, k;
+    for (k in OPEN_TIMEOUTS) out[k] = o[k] != null ? o[k] : OPEN_TIMEOUTS[k];
+    return out;
+  }
+  function withTimeout(promise, ms, stageLabel) {
+    var timer = null;
+    var timeout = new Promise(function (_, reject) {
+      timer = setTimeout(function () {
+        var err = new Error(stageLabel + '超时（' +
+          Math.round(ms / 1000) + ' 秒）');
+        err._category = 'timeout';
+        reject(err);
+      }, ms);
+    });
+    return Promise.race([Promise.resolve(promise), timeout])
+      .then(function (v) { clearTimeout(timer); return v; },
+            function (e) { clearTimeout(timer); throw e; });
+  }
+  // 打开序号：看门狗超时或用户又打开新文件后，旧流程的迟到结果一律作废，
+  // 不许覆盖画布/按钮/提示
+  var openSeq = 0;
+  function setOpenProgress(token, text) {
+    if (token === openSeq) $('#btn-upload-source').textContent = text;
+  }
+
   // 转换单个画板/页：矢量多轮尝试，全部失败才退回参考图层（只影响这一板）
   // 尝试顺序：1 字体嵌入 → 2 不嵌入字体 → 3 重跑并抢救已生成的部分内容。
   // 真实 AI 文件常见坑：embedFonts=true 但没开 fontExtraProperties 时，
   // PDF.js 遇到嵌入字体直接抛错，整板退回参考图（已在 getDocument 打开）。
-  function convertPage(pdf, pageNum) {
-    return pdf.getPage(pageNum).then(function (page) {
+  function blankArtboard(pageNum, vb, reason) {
+    return {
+      name: '画板' + pageNum, vb: vb, kind: 'raster', thumb: null,
+      conversion: { kind: 'raster', reason: reason },
+      html: '<g data-name="参考图层" data-locked="1">' +
+        '<rect x="' + vb.x + '" y="' + vb.y + '" width="' + vb.w +
+        '" height="' + vb.h + '" fill="#ffffff"/></g>'
+    };
+  }
+  function convertPage(pdf, pageNum, token) {
+    var cfg = timeoutCfg();
+    var deadline = Date.now() + cfg.perArtboardMs;
+    return withTimeout(pdf.getPage(pageNum),
+      Math.min(15000, cfg.perArtboardMs), '读取画板' + pageNum)
+    .then(function (page) {
       // scale 1 = pt 单位；大画板也只用坐标数值，不做大像素渲染
       var viewport = page.getViewport({ scale: 1 });
       var vb = { x: 0, y: 0, w: Math.round(viewport.width), h: Math.round(viewport.height) };
@@ -1358,9 +1413,10 @@
         var ctx = canvas.getContext('2d');
         ctx.fillStyle = '#fff';
         ctx.fillRect(0, 0, canvas.width, canvas.height);
-        return page.render({
-          canvasContext: ctx, viewport: vp
-        }).promise.then(function () {
+        setOpenProgress(token, '⏳ 渲染参考图…（画板' + pageNum + '）');
+        var task = page.render({ canvasContext: ctx, viewport: vp });
+        return withTimeout(task.promise, cfg.rasterMs,
+          '画板' + pageNum + '参考图渲染').then(function () {
           return {
             name: '画板' + pageNum, vb: vb, kind: 'raster',
             thumb: null,
@@ -1369,6 +1425,11 @@
               '<image href="' + canvas.toDataURL('image/png') +
               '" x="0" y="0" width="' + vb.w + '" height="' + vb.h + '"/></g>'
           };
+        }).catch(function (err) {
+          try { task.cancel(); } catch (e) { /* 已结束 */ }
+          console.warn('[editor] 画板' + pageNum +
+            ' 参考图渲染也失败，给空白画板：', err && err.message);
+          return blankArtboard(pageNum, vb, reason);
         });
       }
       function builtToArtboard(built, attempt, attemptLabel, partial) {
@@ -1396,6 +1457,15 @@
         var run = !pdfjsLib.SVGGraphics
           ? Promise.reject(new Error('SVGGraphics 不可用'))
           : page.getOperatorList().then(function (opList) {
+              var opCount = (opList.fnArray && opList.fnArray.length) || 0;
+              if (opCount > cfg.maxOperators) {
+                // 操作符海量时 SVGGraphics 会长时间占满主线程，
+                // 直接放弃矢量转换走参考图，不让页面假死
+                var big = new Error('画板' + pageNum + '有 ' + opCount +
+                  ' 个绘制操作，超出矢量转换上限 ' + cfg.maxOperators);
+                big._category = 'too-complex';
+                throw big;
+              }
               // 第三个参数 forceDataSchema：图片/字体用 data URL，
               // 不用 blob: 地址，序列化保存后仍有效
               gfx = new pdfjsLib.SVGGraphics(page.commonObjs, page.objs, true);
@@ -1410,7 +1480,15 @@
               }
               return ab;
             });
-        return run.then(function (ab) {
+        var remaining = deadline - Date.now();
+        if (remaining <= 0) {
+          var late = new Error('画板' + pageNum + '转换超时（' +
+            Math.round(cfg.perArtboardMs / 1000) + ' 秒）');
+          late._category = 'timeout';
+          return Promise.reject(late);
+        }
+        return withTimeout(run, remaining, '画板' + pageNum + '转换')
+        .then(function (ab) {
           console.info('[editor] 画板' + pageNum + ' 转换尝试' + attempt +
             '（' + attemptLabel + '）：成功，' +
             ab.conversion.layerCount + ' 层');
@@ -1419,7 +1497,7 @@
           var reason = conversionReason(err, err && err._diag || diag);
           console.warn('[editor] 画板' + pageNum + ' 转换尝试' + attempt +
             '（' + attemptLabel + '）：失败，' + reasonText(reason));
-          if (salvage && gfx) {
+          if (salvage && gfx && err._category !== 'timeout') {
             // getSVG 中途抛错时，已生成的节点还在 gfx 的根节点上，
             // 抢救部分内容也比整板退回参考图强
             var root = (gfx.defs && gfx.defs.parentNode) ||
@@ -1452,7 +1530,15 @@
         }
         var a = attempts[i];
         return runAttempt(i + 1, a.label, a.embedFonts, a.salvage)
-          .catch(function (err) { return tryAttempts(i + 1, err); });
+          .catch(function (err) {
+            // 超时/太复杂再重试只会再卡一轮，直接退参考图
+            if (err && (err._category === 'timeout' ||
+                err._category === 'too-complex')) {
+              return rasterFallback(
+                err._reason || conversionReason(err));
+            }
+            return tryAttempts(i + 1, err);
+          });
       }
       return tryAttempts(0, null).then(function (ab) {
         return renderPageThumb(page, viewport).then(function (thumb) {
@@ -1460,6 +1546,11 @@
           return ab;
         });
       });
+    }).catch(function (err) {
+      console.warn('[editor] 画板' + pageNum + ' 读取失败，给空白画板：',
+        err && err.message);
+      return blankArtboard(pageNum, { x: 0, y: 0, w: 800, h: 600 },
+        conversionReason(err));
     });
   }
 
@@ -1526,18 +1617,20 @@
      用自研解析器（js/ai-parser.js）直接解析 Illustrator 私有数据，
      图层/画板/路径/文字/嵌入图全部可编辑；链接图生成占位框待重新链接。
      PDF 转换全部退回参考图时也走这条路。成功返回 true。 */
-  function tryPrivateParse(file, label) {
+  function tryPrivateParse(file, label, token) {
     if (!window.AiPrivateParser) return Promise.resolve(false);
-    var btn = $('#btn-upload-source');
-    return file.arrayBuffer().then(function (buf) {
+    var cfg = timeoutCfg();
+    return withTimeout(file.arrayBuffer(), 30000, '读取文件')
+    .then(function (buf) {
       if (!AiPrivateParser.hasPrivateData(buf)) return false;
-      btn.textContent = '⏳ 正在解析源文件… 0%';
-      return AiPrivateParser.parse(buf, {
+      setOpenProgress(token, '⏳ 解析私有数据… 0%');
+      return withTimeout(AiPrivateParser.parse(buf, {
         onProgress: function (frac) {
-          btn.textContent = '⏳ 正在解析源文件… ' +
-            Math.round(frac * 100) + '%';
+          setOpenProgress(token, '⏳ 解析私有数据… ' +
+            Math.round(frac * 100) + '%');
         }
-      }).then(function (result) {
+      }), cfg.privateParseMs, '私有数据解析').then(function (result) {
+        if (token !== openSeq) return true; // 已被看门狗/新文件作废，不覆盖画布
         loadArtboards(result.artboards);
         showConversionNotice(result.artboards, label);
         var placed = (result.report.placed || []).filter(function (p) {
@@ -1564,42 +1657,50 @@
 
   // AI 是 PDF 兼容格式：把全部画板/页逐个转成 SVG 载入编辑，
   // 上方标签条切换（测试版做法，正式版由服务器转换）
-  function openPdfSource(file, displayName) {
+  function openPdfSource(file, displayName, token) {
     var label = displayName || file.name;
     if (!window.pdfjsLib) {
       return Promise.reject(new Error('PDF 转换组件没加载出来，请检查网络后重试'));
     }
     pdfjsLib.GlobalWorkerOptions.workerSrc = PDF_WORKER;
     var compatInfo = null;
-    return file.arrayBuffer().then(function (buf) {
+    var cfg = timeoutCfg();
+    setOpenProgress(token, '⏳ 读取文件…');
+    return withTimeout(file.arrayBuffer(), 30000, '读取文件')
+    .then(function (buf) {
       compatInfo = inspectAiCompat(file, buf);
       // fontExtraProperties 必须开：否则 SVGGraphics 嵌入字体时
       // 拿不到字体数据直接抛错，真实文件整板退回参考图层
       // isOffscreenCanvasSupported/isImageDecoderSupported 必须关：
       // 否则嵌入图片以 ImageBitmap 形式返回（data 为空），SVGGraphics
       // 处理不了直接抛错，带产品图的画板整板退回参考图层
-      return pdfjsLib.getDocument({
-        data: buf, fontExtraProperties: true,
+      // disableFontFace：不走 FontFace API 加载字体，避免字体加载
+      // 停滞拖住 getOperatorList；SVGGraphics 嵌入字体用的是
+      // fontExtraProperties 给的字体数据，不受影响
+      return withTimeout(pdfjsLib.getDocument({
+        data: buf, fontExtraProperties: true, disableFontFace: true,
         isOffscreenCanvasSupported: false,
         isImageDecoderSupported: false
-      }).promise;
+      }).promise, cfg.getDocumentMs, '打开文件');
     }).then(function (pdf) {
       var total = pdf.numPages;
       var count = Math.min(total, 100);
-      var btn = $('#btn-upload-source');
       var list = [];
       var chain = Promise.resolve();
       for (var i = 1; i <= count; i++) {
         (function (pageNum) {
           chain = chain.then(function () {
-            btn.textContent = '⏳ 正在打开源文件…（画板 ' + pageNum + '/' + count + '）';
-            return convertPage(pdf, pageNum).then(function (ab) {
+            if (token !== openSeq) return; // 已作废，不再耗 CPU 转换
+            setOpenProgress(token,
+              '⏳ 转换画板 ' + pageNum + '/' + count + '…');
+            return convertPage(pdf, pageNum, token).then(function (ab) {
               list.push(ab);
             });
           });
         })(i);
       }
       return chain.then(function () {
+        if (token !== openSeq) return;
         var noCompat = isNoPdfCompatAi(compatInfo, list, total);
         var allRaster = list.length > 0 && list.every(function (a) {
           return a.kind === 'raster';
@@ -1610,7 +1711,7 @@
             console.warn('[editor] 检出无 PDF 兼容的 AI 文件，转私有数据解析：',
               compatInfo);
           }
-          return tryPrivateParse(file, label).then(function (ok) {
+          return tryPrivateParse(file, label, token).then(function (ok) {
             if (ok) return;
             loadArtboards(list);
             if (noCompat) {
@@ -1655,8 +1756,9 @@
         toast(msg);
       });
     }).catch(function (err) {
+      if (token !== openSeq) return;
       console.warn('[editor] PDF 转换打开失败，试私有数据解析：', err);
-      return tryPrivateParse(file, label).then(function (ok) {
+      return tryPrivateParse(file, label, token).then(function (ok) {
         if (!ok) {
           throw new Error('这个源文件读不出来（PDF 转换和私有数据解析都没成功），' +
             '可把文件发来定位');
@@ -1671,6 +1773,7 @@
     var label = displayName || file.name;
     var btn = $('#btn-upload-source');
     if (ext === 'svg') {
+      openSeq++;
       hideConversionNotice();
       return file.text().then(function (text) {
         var built = buildArtboardFromSvgText(text);
@@ -1683,10 +1786,30 @@
       });
     }
     if (ext === 'ai' || ext === 'pdf') {
-      setBusy(btn, true, '⏳ 正在打开源文件…');
-      return openPdfSource(file, label).catch(function (err) {
-        toast(err.message);
-      }).then(function () { setBusy(btn, false); });
+      var token = ++openSeq;
+      setBusy(btn, true, '⏳ 读取文件…');
+      var cfg = timeoutCfg();
+      // 总看门狗：无论卡在哪一级，120 秒必复位并给出明确提示；
+      // 迟到的旧流程结果靠 openSeq 作废，不覆盖画布
+      var watchdog = new Promise(function (_, reject) {
+        setTimeout(function () {
+          var err = new Error('打开「' + label + '」超时（' +
+            Math.round(cfg.watchdogMs / 1000) +
+            ' 秒），已停止。这个文件可能太复杂，请把文件发来定位。');
+          err._watchdog = true;
+          reject(err);
+        }, cfg.watchdogMs);
+      });
+      return Promise.race([openPdfSource(file, label, token), watchdog])
+        .catch(function (err) {
+          if (err && err._watchdog) {
+            if (token === openSeq) openSeq++;
+            console.warn('[editor] 打开源文件看门狗超时：', label);
+            showConversionNotice([], label, '转换诊断「' + label +
+              '」：打开超时已停止（文件可能太复杂），请把文件发来定位。');
+          }
+          toast(err.message);
+        }).then(function () { setBusy(btn, false); });
     }
     toast('只支持 .ai / .pdf / .svg 源文件');
     return Promise.resolve();
