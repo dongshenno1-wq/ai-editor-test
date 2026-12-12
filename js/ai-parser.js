@@ -1453,7 +1453,8 @@
   function makeThumb(vb, html) {
     return new Promise(function (resolve) {
       try {
-        var svg = '<svg xmlns="' + SVGNS + '" viewBox="' +
+        var svg = '<svg xmlns="' + SVGNS +
+          '" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="' +
           vb.x + ' ' + vb.y + ' ' + vb.w + ' ' + vb.h +
           '" width="' + vb.w + '" height="' + vb.h + '">' + html + '</svg>';
         var url = URL.createObjectURL(

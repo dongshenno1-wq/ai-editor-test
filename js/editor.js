@@ -1003,7 +1003,8 @@
   // 编辑后刷新该画板缩略图（序列化当前内容画到小画布上）
   function refreshThumb(ab) {
     try {
-      var svg = '<svg xmlns="' + SVGNS + '" viewBox="' +
+      var svg = '<svg xmlns="' + SVGNS +
+          '" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="' +
         ab.vb.x + ' ' + ab.vb.y + ' ' + ab.vb.w + ' ' + ab.vb.h +
         '" width="' + ab.vb.w + '" height="' + ab.vb.h + '">' + ab.html + '</svg>';
       var url = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' }));
@@ -1293,6 +1294,7 @@
     var label;
     if ((err && err._category) === 'timeout' || category === 'timeout') label = '转换超时';
     else if ((err && err._category) === 'too-complex' || category === 'too-complex') label = '内容太复杂';
+    else if ((err && err._category) === 'huge-image' || category === 'huge-image') label = '图片太大';
     else if (/font|字体/i.test(msg)) label = '字体嵌入问题';
     else if (category === 'empty' || /转换结果为空/.test(msg)) label = '内容为空';
     else if (category === 'parse') label = 'SVG 解析失败';
@@ -1349,7 +1351,7 @@
   var OPEN_TIMEOUTS = {
     getDocumentMs: 30000, perArtboardMs: 30000, rasterMs: 20000,
     thumbMs: 10000, privateParseMs: 90000, watchdogMs: 120000,
-    maxOperators: 150000
+    maxOperators: 150000, hugeImagePixels: 16000000
   };
   function timeoutCfg() {
     var o = window.__EDITOR_TIMEOUTS || {}, out = {}, k;
@@ -1390,6 +1392,146 @@
         '" height="' + vb.h + '" fill="#ffffff"/></g>'
     };
   }
+
+  // 预检操作符列表里的图片绘制：超大嵌入图（产品图常 6000px+）
+  // 会让 SVGGraphics 在转 data URL 时卡死，先拦下走回退链
+  function inspectImageOps(opList, maxPixels) {
+    var OPS = (window.pdfjsLib && pdfjsLib.OPS) || {};
+    var imageOps = {};
+    ['paintImageMaskXObject', 'paintImageMaskXObjectGroup',
+     'paintImageXObject', 'paintInlineImageXObject',
+     'paintInlineImageXObjectGroup', 'paintImageXObjectRepeat',
+     'paintImageMaskXObjectRepeat'].forEach(function (k) {
+      if (OPS[k] != null) imageOps[OPS[k]] = true;
+    });
+    var fn = opList.fnArray || [], args = opList.argsArray || [];
+    for (var i = 0; i < fn.length; i++) {
+      if (!imageOps[fn[i]]) continue;
+      var a = args[i] || [], w = 0, h = 0;
+      if (a[0] && typeof a[0] === 'object' &&
+          a[0].width && a[0].height) { w = a[0].width; h = a[0].height; }
+      else if (typeof a[1] === 'number' && typeof a[2] === 'number') {
+        w = a[1]; h = a[2];
+      }
+      if (w * h > maxPixels) return { w: w, h: h, pixels: w * h };
+    }
+    return null;
+  }
+  // 文件级预检：扫 PDF 图片 XObject 字典的 /Width /Height。
+  // 含超大图且有 AI 私有数据时，整文件直接走私有数据解析，
+  // 连 getOperatorList 解码大图的那几十秒都不烧。
+  function inspectHugeImages(buf, maxPixels) {
+    var bytes = new Uint8Array(buf);
+    var marker = [47, 73, 109, 97, 103, 101]; // '/Image'
+    var best = null;
+    for (var i = 0; i + marker.length <= bytes.length; i++) {
+      if (bytes[i] !== 47) continue;
+      var ok = true;
+      for (var k = 1; k < marker.length; k++) {
+        if (bytes[i + k] !== marker[k]) { ok = false; break; }
+      }
+      if (!ok) continue;
+      var from = Math.max(0, i - 512);
+      var to = Math.min(bytes.length, i + 512);
+      var seg = '';
+      for (var j = from; j < to; j++) seg += String.fromCharCode(bytes[j]);
+      if (!/\/Subtype\s*\/Image/.test(seg)) continue;
+      var wm = /\/Width\s+(\d+)/.exec(seg);
+      var hm = /\/Height\s+(\d+)/.exec(seg);
+      if (!wm || !hm) continue;
+      var w = +wm[1], h = +hm[1];
+      if (w * h > maxPixels && (!best || w * h > best.pixels)) {
+        best = { w: w, h: h, pixels: w * h };
+      }
+      i += marker.length;
+    }
+    return best;
+  }
+  // 参考图空白守卫：画布全白说明渲染没出内容（大图超时/解码失败），
+  // 不能把白板当参考图交付
+  function canvasIsBlank(canvas) {
+    try {
+      var ctx = canvas.getContext('2d');
+      var data = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+      var step = Math.max(4, Math.floor(data.length / 200000) * 4);
+      for (var i = 0; i < data.length; i += step) {
+        if (data[i] < 248 || data[i + 1] < 248 || data[i + 2] < 248) {
+          return false;
+        }
+      }
+      return true;
+    } catch (e) { return false; }
+  }
+  /* 回退链最后一档：私有数据解析也补不回来时，才渲参考图。
+     渲染封顶最长边 4096/16MP，20 秒封顶；渲出全白判失败，
+     诊断写明，不交付空白白板冒充参考图。 */
+  function renderReferenceBoards(pdf, list, token) {
+    var cfg = timeoutCfg();
+    var chain = Promise.resolve();
+    list.forEach(function (ab) {
+      if (ab.kind !== 'raster' || !ab.conversion ||
+          !ab.conversion.needsFallback) return;
+      chain = chain.then(function () {
+        if (token !== openSeq) return;
+        var pageNum = ab.conversion.pageNum;
+        setOpenProgress(token, '⏳ 渲染参考图…（画板' + pageNum + '）');
+        return withTimeout(pdf.getPage(pageNum), 15000,
+          '读取画板' + pageNum).then(function (page) {
+          var vb = ab.vb;
+          var scale = Math.min(3, 4096 / vb.w, 4096 / vb.h,
+            Math.sqrt(16777216 / Math.max(1, vb.w * vb.h)));
+          var vp = page.getViewport({ scale: scale });
+          var canvas = document.createElement('canvas');
+          canvas.width = Math.max(1, Math.ceil(vp.width));
+          canvas.height = Math.max(1, Math.ceil(vp.height));
+          var ctx = canvas.getContext('2d');
+          ctx.fillStyle = '#fff';
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
+          var task = page.render({ canvasContext: ctx, viewport: vp });
+          return withTimeout(task.promise, cfg.rasterMs,
+            '画板' + pageNum + '参考图渲染').then(function () {
+            if (canvasIsBlank(canvas) &&
+                ab.conversion.reason &&
+                ab.conversion.reason.category !== 'empty') {
+              console.warn('[editor] 画板' + pageNum +
+                ' 参考图渲染为空白，判失败');
+              ab.conversion.reason = {
+                category: ab.conversion.reason.category,
+                label: ab.conversion.reason.label,
+                message: (ab.conversion.reason.message || '') +
+                  '；参考图渲染为空白'
+              };
+              return;
+            }
+            ab.html = '<g data-name="参考图层" data-locked="1">' +
+              '<image href="' + canvas.toDataURL('image/png') +
+              '" x="0" y="0" width="' + vb.w + '" height="' + vb.h +
+              '"/></g>';
+            var ts = Math.min(1, 200 / canvas.width, 200 / canvas.height);
+            var tc = document.createElement('canvas');
+            tc.width = Math.max(1, Math.round(canvas.width * ts));
+            tc.height = Math.max(1, Math.round(canvas.height * ts));
+            tc.getContext('2d').drawImage(canvas, 0, 0, tc.width, tc.height);
+            ab.thumb = tc.toDataURL('image/jpeg', 0.85);
+          }).catch(function (err) {
+            try { task.cancel(); } catch (e) { /* 已结束 */ }
+            console.warn('[editor] 画板' + pageNum +
+              ' 参考图渲染失败：', err && err.message);
+            ab.conversion.reason = {
+              category: ab.conversion.reason.category,
+              label: ab.conversion.reason.label,
+              message: (ab.conversion.reason.message || '') +
+                '；参考图渲染失败'
+            };
+          });
+        }).catch(function (err) {
+          console.warn('[editor] 画板' + pageNum +
+            ' 参考图读取失败：', err && err.message);
+        }).then(function () { delete ab.conversion.needsFallback; });
+      });
+    });
+    return chain;
+  }
   function convertPage(pdf, pageNum, token) {
     var cfg = timeoutCfg();
     var deadline = Date.now() + cfg.perArtboardMs;
@@ -1400,37 +1542,15 @@
       var viewport = page.getViewport({ scale: 1 });
       var vb = { x: 0, y: 0, w: Math.round(viewport.width), h: Math.round(viewport.height) };
       function rasterFallback(reason) {
+        // 不立刻渲参考图：先给占位，整文件走私有数据解析补回这一板；
+        // 解析器不可用/失败时才由 renderReferenceBoards 渲参考图。
+        // 之前直接渲参考图，大图画板渲出来是空白白板还没法编辑。
         console.warn('[editor] 画板' + pageNum +
-          ' 矢量转换未成功，退回参考图层：', reasonText(reason));
-        // 参考图渲染封顶：最长边 4096、总像素 ≤16MP，
-        // 大画板不再按 3 倍硬渲（3203×2069 会渲成近 1 万像素宽）
-        var scale = Math.min(3, 4096 / vb.w, 4096 / vb.h,
-          Math.sqrt(16777216 / Math.max(1, vb.w * vb.h)));
-        var vp = page.getViewport({ scale: scale });
-        var canvas = document.createElement('canvas');
-        canvas.width = Math.max(1, Math.ceil(vp.width));
-        canvas.height = Math.max(1, Math.ceil(vp.height));
-        var ctx = canvas.getContext('2d');
-        ctx.fillStyle = '#fff';
-        ctx.fillRect(0, 0, canvas.width, canvas.height);
-        setOpenProgress(token, '⏳ 渲染参考图…（画板' + pageNum + '）');
-        var task = page.render({ canvasContext: ctx, viewport: vp });
-        return withTimeout(task.promise, cfg.rasterMs,
-          '画板' + pageNum + '参考图渲染').then(function () {
-          return {
-            name: '画板' + pageNum, vb: vb, kind: 'raster',
-            thumb: null,
-            conversion: { kind: 'raster', reason: reason },
-            html: '<g data-name="参考图层" data-locked="1">' +
-              '<image href="' + canvas.toDataURL('image/png') +
-              '" x="0" y="0" width="' + vb.w + '" height="' + vb.h + '"/></g>'
-          };
-        }).catch(function (err) {
-          try { task.cancel(); } catch (e) { /* 已结束 */ }
-          console.warn('[editor] 画板' + pageNum +
-            ' 参考图渲染也失败，给空白画板：', err && err.message);
-          return blankArtboard(pageNum, vb, reason);
-        });
+          ' 矢量转换未成功，待私有数据解析/参考图回退：', reasonText(reason));
+        var ab = blankArtboard(pageNum, vb, reason);
+        ab.conversion.needsFallback = true;
+        ab.conversion.pageNum = pageNum;
+        return Promise.resolve(ab);
       }
       function builtToArtboard(built, attempt, attemptLabel, partial) {
         return {
@@ -1465,6 +1585,16 @@
                   ' 个绘制操作，超出矢量转换上限 ' + cfg.maxOperators);
                 big._category = 'too-complex';
                 throw big;
+              }
+              var huge = inspectImageOps(opList, cfg.hugeImagePixels);
+              if (huge) {
+                // 含超大嵌入图：SVGGraphics 要把整图转 data URL，
+                // 注定卡死/超时，不烧 30 秒，直接走回退链
+                // （私有数据解析降采样嵌入图，或参考图渲染）
+                var herr = new Error('画板' + pageNum + '含 ' +
+                  huge.w + '×' + huge.h + ' 大图，PDF 转换太慢');
+                herr._category = 'huge-image';
+                throw herr;
               }
               // 第三个参数 forceDataSchema：图片/字体用 data URL，
               // 不用 blob: 地址，序列化保存后仍有效
@@ -1533,7 +1663,8 @@
           .catch(function (err) {
             // 超时/太复杂再重试只会再卡一轮，直接退参考图
             if (err && (err._category === 'timeout' ||
-                err._category === 'too-complex')) {
+                err._category === 'too-complex' ||
+                err._category === 'huge-image')) {
               return rasterFallback(
                 err._reason || conversionReason(err));
             }
@@ -1541,6 +1672,7 @@
           });
       }
       return tryAttempts(0, null).then(function (ab) {
+        if (ab.kind !== 'vector') return ab;
         return renderPageThumb(page, viewport).then(function (thumb) {
           ab.thumb = thumb;
           return ab;
@@ -1617,41 +1749,53 @@
      用自研解析器（js/ai-parser.js）直接解析 Illustrator 私有数据，
      图层/画板/路径/文字/嵌入图全部可编辑；链接图生成占位框待重新链接。
      PDF 转换全部退回参考图时也走这条路。成功返回 true。 */
-  function tryPrivateParse(file, label, token) {
-    if (!window.AiPrivateParser) return Promise.resolve(false);
+  function parsePrivateData(file, label, token) {
+    if (!window.AiPrivateParser) return Promise.resolve(null);
     var cfg = timeoutCfg();
     return withTimeout(file.arrayBuffer(), 30000, '读取文件')
     .then(function (buf) {
-      if (!AiPrivateParser.hasPrivateData(buf)) return false;
+      if (!AiPrivateParser.hasPrivateData(buf)) return null;
       setOpenProgress(token, '⏳ 解析私有数据… 0%');
       return withTimeout(AiPrivateParser.parse(buf, {
         onProgress: function (frac) {
           setOpenProgress(token, '⏳ 解析私有数据… ' +
             Math.round(frac * 100) + '%');
         }
-      }), cfg.privateParseMs, '私有数据解析').then(function (result) {
-        if (token !== openSeq) return true; // 已被看门狗/新文件作废，不覆盖画布
-        loadArtboards(result.artboards);
-        showConversionNotice(result.artboards, label);
-        var placed = (result.report.placed || []).filter(function (p) {
-          return p.kind === 'placed-file';
-        });
-        var msg = '已打开源文件「' + label + '」（私有数据解析';
-        if (result.artboards.length > 1) {
-          msg += '，共 ' + result.artboards.length +
-            ' 个画板，点上方标签切换编辑';
-        }
-        msg += '）';
-        if (placed.length) {
-          msg += '；' + placed.length +
-            ' 张链接图未嵌入文件，点品红色占位框重新链接';
-        }
-        toast(msg);
-        return true;
-      });
+      }), cfg.privateParseMs, '私有数据解析');
+    }).then(function (result) {
+      if (!result || !result.artboards || !result.artboards.length) {
+        return null;
+      }
+      return result;
     }).catch(function (err) {
       console.warn('[editor] 私有数据解析失败：', err);
-      return false;
+      return null;
+    });
+  }
+  function loadPrivateResult(result, label) {
+    loadArtboards(result.artboards);
+    showConversionNotice(result.artboards, label);
+    var placed = (result.report.placed || []).filter(function (p) {
+      return p.kind === 'placed-file';
+    });
+    var msg = '已打开源文件「' + label + '」（私有数据解析';
+    if (result.artboards.length > 1) {
+      msg += '，共 ' + result.artboards.length +
+        ' 个画板，点上方标签切换编辑';
+    }
+    msg += '）';
+    if (placed.length) {
+      msg += '；' + placed.length +
+        ' 张链接图未嵌入文件，点品红色占位框重新链接';
+    }
+    toast(msg);
+  }
+  function tryPrivateParse(file, label, token) {
+    return parsePrivateData(file, label, token).then(function (result) {
+      if (!result) return false;
+      if (token !== openSeq) return true; // 已被看门狗/新文件作废，不覆盖画布
+      loadPrivateResult(result, label);
+      return true;
     });
   }
 
@@ -1669,6 +1813,38 @@
     return withTimeout(file.arrayBuffer(), 30000, '读取文件')
     .then(function (buf) {
       compatInfo = inspectAiCompat(file, buf);
+      // 带超大嵌入图且有私有数据：PDF 转换注定在那一板卡死超时
+      // （Allen 花车.ai 画板1 就是这样，还渲出空白参考图），
+      // 整文件直接走私有数据解析（嵌入图降采样、图层可编辑）；
+      // 解析失败再落回正常 PDF 流程
+      var huge = compatInfo && compatInfo.hasPrivateData
+        ? inspectHugeImages(buf, cfg.hugeImagePixels) : null;
+      if (huge) {
+        console.warn('[editor] 检出超大嵌入图 ' + huge.w + '×' + huge.h +
+          '，跳过 PDF 转换直接私有数据解析');
+        return parsePrivateData(file, label, token).then(function (result) {
+          if (result) {
+            if (token === openSeq) loadPrivateResult(result, label);
+            return null; // 已打开，跳过 PDF 链
+          }
+          return openPdfDocument(buf);
+        });
+      }
+      return openPdfDocument(buf);
+    }).then(function (pdf) {
+      if (!pdf) return; // 私有数据解析已打开
+      return convertPdfPages(pdf);
+    }).catch(function (err) {
+      if (token !== openSeq) return;
+      console.warn('[editor] PDF 转换打开失败，试私有数据解析：', err);
+      return tryPrivateParse(file, label, token).then(function (ok) {
+        if (!ok) {
+          throw new Error('这个源文件读不出来（PDF 转换和私有数据解析都没成功），' +
+            '可把文件发来定位');
+        }
+      });
+    });
+    function openPdfDocument(buf) {
       // fontExtraProperties 必须开：否则 SVGGraphics 嵌入字体时
       // 拿不到字体数据直接抛错，真实文件整板退回参考图层
       // isOffscreenCanvasSupported/isImageDecoderSupported 必须关：
@@ -1682,7 +1858,8 @@
         isOffscreenCanvasSupported: false,
         isImageDecoderSupported: false
       }).promise, cfg.getDocumentMs, '打开文件');
-    }).then(function (pdf) {
+    }
+    function convertPdfPages(pdf) {
       var total = pdf.numPages;
       var count = Math.min(total, 100);
       var list = [];
@@ -1702,18 +1879,71 @@
       return chain.then(function () {
         if (token !== openSeq) return;
         var noCompat = isNoPdfCompatAi(compatInfo, list, total);
-        var allRaster = list.length > 0 && list.every(function (a) {
+        var rasterBoards = list.filter(function (a) {
           return a.kind === 'raster';
         });
-        // 没勾 PDF 兼容、或 PDF 转换全部退回参考图：改走私有数据解析
-        if (noCompat || allRaster) {
-          if (noCompat) {
-            console.warn('[editor] 检出无 PDF 兼容的 AI 文件，转私有数据解析：',
-              compatInfo);
+        function finishList() {
+          loadArtboards(list);
+          list.forEach(function (ab) {
+            if (!ab.thumb && ab.kind === 'vector') refreshThumb(ab);
+          });
+          showConversionNotice(list, label);
+          var msg;
+          if (count > 1) {
+            msg = '已打开源文件「' + label + '」，共 ' + count +
+              ' 个画板，点上方标签切换编辑';
+          } else {
+            msg = '已打开源文件「' + label + '」，可直接编辑';
           }
-          return tryPrivateParse(file, label, token).then(function (ok) {
-            if (ok) return;
-            loadArtboards(list);
+          if (total > count) {
+            msg += '（文件共 ' + total + ' 个画板，测试版先打开前 ' +
+              count + ' 个）';
+          }
+          var stillRaster = list.filter(function (a) {
+            return a.kind === 'raster';
+          });
+          if (stillRaster.length) {
+            msg += '；' + stillRaster.map(function (a) {
+              return a.name + '转换失败（' +
+                reasonText(a.conversion && a.conversion.reason) +
+                '），已退回参考图层';
+            }).join('；');
+          }
+          toast(msg);
+        }
+        if (!rasterBoards.length) { finishList(); return; }
+        // 任一画板 PDF 转换超时/失败/图片太大：先整文件私有数据解析
+        // 补回（嵌入图降采样、图层可编辑），解析不行才渲参考图。
+        // 之前只有全部失败才解析，单板大图就只剩空白参考图。
+        if (noCompat) {
+          console.warn('[editor] 检出无 PDF 兼容的 AI 文件，转私有数据解析：',
+            compatInfo);
+        } else {
+          console.warn('[editor] ' + rasterBoards.map(function (a) {
+            return a.name;
+          }).join('、') + ' PDF 转换未成功，转私有数据解析补回');
+        }
+        return parsePrivateData(file, label, token).then(function (result) {
+          if (token !== openSeq) return;
+          if (result) {
+            if (!noCompat && result.artboards.length === list.length &&
+                rasterBoards.length < list.length) {
+              // 画板数对得上：只替换失败的板，PDF 转好的板保留
+              list = list.map(function (ab, i) {
+                if (ab.kind !== 'raster') return ab;
+                var pb = result.artboards[i];
+                pb.name = ab.name;
+                return pb;
+              });
+              finishList();
+              return;
+            }
+            loadPrivateResult(result, label);
+            return;
+          }
+          // 解析器不可用/失败：最后才渲参考图（含空白守卫）
+          return renderReferenceBoards(pdf, list, token).then(function () {
+            if (token !== openSeq) return;
             if (noCompat) {
               list.forEach(function (a) {
                 if (a.conversion) {
@@ -1724,47 +1954,16 @@
                   };
                 }
               });
+              loadArtboards(list);
               showConversionNotice(list, label, NO_PDF_COMPAT_MSG);
               toast(NO_PDF_COMPAT_MSG);
               return;
             }
-            showConversionNotice(list, label);
-            toast('已打开源文件「' + label +
-              '」，但转换失败已退回参考图层（原因见上方诊断条）');
+            finishList();
           });
-        }
-        loadArtboards(list);
-        showConversionNotice(list, label);
-        var rasterCount = list.filter(function (a) { return a.kind === 'raster'; }).length;
-        var msg;
-        if (count > 1) {
-          msg = '已打开源文件「' + label + '」，共 ' + count +
-            ' 个画板，点上方标签切换编辑';
-        } else {
-          msg = '已打开源文件「' + label + '」，可直接编辑';
-        }
-        if (total > count) msg += '（文件共 ' + total + ' 个画板，测试版先打开前 ' + count + ' 个）';
-        if (rasterCount) {
-          msg += '；' + list.filter(function (a) {
-            return a.kind === 'raster';
-          }).map(function (a) {
-            return a.name + '转换失败（' +
-              reasonText(a.conversion && a.conversion.reason) +
-              '），已退回参考图层';
-          }).join('；');
-        }
-        toast(msg);
+        });
       });
-    }).catch(function (err) {
-      if (token !== openSeq) return;
-      console.warn('[editor] PDF 转换打开失败，试私有数据解析：', err);
-      return tryPrivateParse(file, label, token).then(function (ok) {
-        if (!ok) {
-          throw new Error('这个源文件读不出来（PDF 转换和私有数据解析都没成功），' +
-            '可把文件发来定位');
-        }
-      });
-    });
+    }
   }
 
   // 打开一个源文件（工具栏上传与广告库卡片进入共用同一条路径）
