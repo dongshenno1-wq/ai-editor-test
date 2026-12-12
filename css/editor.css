@@ -225,3 +225,17 @@ h3 { margin: 0 0 10px; font-size: 14px; color: #f9fafb; }
   background: #fff; border-radius: 4px; pointer-events: none;
 }
 .ov-item .ab-size { color: #9ca3af; font-size: 11px; }
+
+
+/* 源文件转换诊断条（工具栏下方，可关闭） */
+#conversion-notice {
+  display: flex; align-items: flex-start; gap: 10px;
+  padding: 8px 12px; background: #451a03; color: #fde68a;
+  border-bottom: 1px solid #92400e; font-size: 13px; line-height: 1.6;
+}
+#conversion-notice[hidden] { display: none; }
+#conversion-notice-text { flex: 1; word-break: break-word; }
+#conversion-notice-close {
+  flex: none; padding: 0 7px; background: transparent;
+  border-color: #92400e; color: #fde68a;
+}
