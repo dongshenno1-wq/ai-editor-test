@@ -89,9 +89,11 @@
   }
   function fitView() {
     var vb = viewBox(), r = stage.getBoundingClientRect();
-    zoom = Math.min((r.width - 60) / vb.w, (r.height - 60) / vb.h, 1.5);
+    // 多画板时上方有标签条，画布避开它
+    var topPad = (typeof artboards !== 'undefined' && artboards.length > 1) ? 100 : 0;
+    zoom = Math.min((r.width - 60) / vb.w, (r.height - 60 - topPad) / vb.h, 1.5);
     panX = (r.width - vb.w * zoom) / 2 - vb.x * zoom;
-    panY = (r.height - vb.h * zoom) / 2 - vb.y * zoom;
+    panY = topPad + (r.height - topPad - vb.h * zoom) / 2 - vb.y * zoom;
     applyView();
   }
   function zoomAt(cx, cy, factor) {
@@ -883,45 +885,358 @@
     });
     return el;
   }
-  // 把一段 SVG 文本载入画布成为可编辑内容；wrapName 不为空时整组包成一个图层
-  function loadSvgText(text, wrapName) {
+  /* ---------- 多画板状态 ----------
+     源文件含多个画板/页时全部转换进来，上方标签条切换；
+     每个画板单独保存内容与撤销栈，切换回来编辑不丢失。 */
+  var artboards = [];   // [{name, vb:{x,y,w,h}, html, thumb, undoStack, redoStack}]
+  var currentAB = 0;
+
+  function captureCurrent() {
+    var ab = artboards[currentAB];
+    if (!ab) return;
+    ab.html = snapshot();
+    ab.vb = viewBox();
+    ab.undoStack = undoStack;
+    ab.redoStack = redoStack;
+    if (artboards.length > 1) refreshThumb(ab);
+  }
+  function applyArtboard(i) {
+    var ab = artboards[i];
+    currentAB = i;
+    artboard.setAttribute('viewBox',
+      ab.vb.x + ' ' + ab.vb.y + ' ' + ab.vb.w + ' ' + ab.vb.h);
+    artboard.setAttribute('width', ab.vb.w);
+    artboard.setAttribute('height', ab.vb.h);
+    undoStack = ab.undoStack && ab.undoStack.length ? ab.undoStack : [ab.html];
+    redoStack = ab.redoStack || [];
+    restore(ab.html);
+    updateUndoButtons();
+    fitView();
+    renderTabs();
+  }
+  function loadArtboards(list) {
+    artboards = list;
+    list.forEach(function (ab) {
+      ab.undoStack = [ab.html];
+      ab.redoStack = [];
+    });
+    applyArtboard(0);
+  }
+  function switchArtboard(i) {
+    if (i === currentAB || !artboards[i]) return;
+    captureCurrent();
+    applyArtboard(i);
+  }
+  // 编辑后刷新该画板缩略图（序列化当前内容画到小画布上）
+  function refreshThumb(ab) {
+    try {
+      var svg = '<svg xmlns="' + SVGNS + '" viewBox="' +
+        ab.vb.x + ' ' + ab.vb.y + ' ' + ab.vb.w + ' ' + ab.vb.h +
+        '" width="' + ab.vb.w + '" height="' + ab.vb.h + '">' + ab.html + '</svg>';
+      var url = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' }));
+      var img = new Image();
+      img.onload = function () {
+        var scale = Math.min(1, 240 / ab.vb.w);
+        var canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.round(ab.vb.w * scale));
+        canvas.height = Math.max(1, Math.round(ab.vb.h * scale));
+        var ctx = canvas.getContext('2d');
+        ctx.fillStyle = '#fff';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        URL.revokeObjectURL(url);
+        ab.thumb = canvas.toDataURL('image/jpeg', 0.85);
+        renderTabs();
+        if (!$('#artboard-overview').hidden) renderOverview();
+      };
+      img.onerror = function () { URL.revokeObjectURL(url); };
+      img.src = url;
+    } catch (e) { /* 缩略图刷新失败不影响编辑 */ }
+  }
+  function renderTabs() {
+    var bar = $('#artboard-tabs'), list = $('#artboard-tab-list');
+    bar.hidden = artboards.length <= 1;
+    list.innerHTML = '';
+    if (artboards.length <= 1) return;
+    artboards.forEach(function (ab, i) {
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'ab-tab' + (i === currentAB ? ' active' : '');
+      btn.title = '切换到' + ab.name;
+      if (ab.thumb) {
+        var img = document.createElement('img');
+        img.src = ab.thumb; img.alt = ab.name;
+        btn.appendChild(img);
+      }
+      var nm = document.createElement('span');
+      nm.className = 'ab-name';
+      nm.textContent = ab.name;
+      var sz = document.createElement('span');
+      sz.className = 'ab-size';
+      sz.textContent = Math.round(ab.vb.w) + '×' + Math.round(ab.vb.h);
+      btn.appendChild(nm); btn.appendChild(sz);
+      btn.onclick = function () { switchArtboard(i); };
+      list.appendChild(btn);
+    });
+    var active = list.querySelector('.ab-tab.active');
+    if (active) active.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }
+  function renderOverview() {
+    var grid = $('#overview-grid');
+    grid.innerHTML = '';
+    artboards.forEach(function (ab, i) {
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'ov-item' + (i === currentAB ? ' active' : '');
+      if (ab.thumb) {
+        var img = document.createElement('img');
+        img.src = ab.thumb; img.alt = ab.name;
+        btn.appendChild(img);
+      }
+      var nm = document.createElement('span');
+      nm.textContent = ab.name;
+      var sz = document.createElement('span');
+      sz.className = 'ab-size';
+      sz.textContent = Math.round(ab.vb.w) + ' × ' + Math.round(ab.vb.h);
+      btn.appendChild(nm); btn.appendChild(sz);
+      btn.onclick = function () {
+        $('#artboard-overview').hidden = true;
+        switchArtboard(i);
+      };
+      grid.appendChild(btn);
+    });
+  }
+  $('#btn-overview').onclick = function () {
+    captureCurrent();
+    renderOverview();
+    $('#artboard-overview').hidden = false;
+  };
+  $('#btn-overview-close').onclick = function () {
+    $('#artboard-overview').hidden = true;
+  };
+  $('#artboard-overview').addEventListener('click', function (e) {
+    if (e.target === this) this.hidden = true;
+  });
+
+  /* ---------- 图层解析 ----------
+     浏览器转换拿不到 Illustrator 的原图层名，这里按内容分组拆层：
+     含文字→文字、含图片→图片、其余→图形，编号区分。
+     正式版由服务器转换时可保留原图层结构。 */
+  function classifyNode(el) {
+    if (el.tagName === 'text' || el.querySelector('text')) return '文字';
+    if (el.tagName === 'image' || el.querySelector('image')) return '图片';
+    return '图形';
+  }
+  // 把转换结果拆成图层组并量出整体范围；返回 {vb, html} 或 null（空/读不出）
+  function buildArtboardFromSvgText(text) {
     var doc = new DOMParser().parseFromString(text, 'image/svg+xml');
     var src = doc.querySelector('svg');
-    if (!src || doc.querySelector('parsererror')) return false;
-    var vb = src.getAttribute('viewBox');
-    if (!vb) {
-      var w = parseFloat(src.getAttribute('width')) || 600;
-      var h = parseFloat(src.getAttribute('height')) || 900;
-      vb = '0 0 ' + w + ' ' + h;
+    if (!src || doc.querySelector('parsererror')) return null;
+    var vbAttr = src.getAttribute('viewBox');
+    if (!vbAttr) {
+      var w0 = parseFloat(src.getAttribute('width')) || 600;
+      var h0 = parseFloat(src.getAttribute('height')) || 900;
+      vbAttr = '0 0 ' + w0 + ' ' + h0;
     }
-    artboard.setAttribute('viewBox', vb);
-    var parts = vb.split(/[\s,]+/).map(Number);
-    artboard.setAttribute('width', parts[2]);
-    artboard.setAttribute('height', parts[3]);
-    while (artboard.firstChild) artboard.removeChild(artboard.firstChild);
-    var host = artboard;
-    if (wrapName) {
-      host = document.createElementNS(SVGNS, 'g');
-      host.dataset.name = wrapName;
-      artboard.appendChild(host);
+    var parts = vbAttr.split(/[\s,]+/).map(Number);
+    var vb = { x: parts[0] || 0, y: parts[1] || 0, w: parts[2] || 600, h: parts[3] || 900 };
+
+    // 临时离屏 SVG：getBBox 需要元素在文档里渲染（visibility:hidden 可以）
+    var tmp = document.createElementNS(SVGNS, 'svg');
+    tmp.setAttribute('viewBox', vbAttr);
+    tmp.setAttribute('width', vb.w);
+    tmp.setAttribute('height', vb.h);
+    tmp.style.cssText = 'position:absolute;left:-99999px;top:0;visibility:hidden';
+    document.body.appendChild(tmp);
+    try {
+      var defsNodes = [], roots = [];
+      Array.prototype.slice.call(src.childNodes).forEach(function (child) {
+        var c = cloneSvgNode(child);
+        if (!c || c.nodeType !== 1) return;
+        if (c.tagName === 'defs') defsNodes.push(c); else roots.push(c);
+      });
+      if (!roots.length) return null;
+      // 已锁定的参考图层等现成结构不拆
+      var keepAsIs = roots.length === 1 && roots[0].dataset &&
+        (roots[0].dataset.locked === '1' || roots[0].dataset.name === '参考图层');
+
+      var layers = [];
+      if (keepAsIs) {
+        layers = roots;
+      } else {
+        // 逐层剥掉单子组外壳（如 PDF.js 的翻转组），累计变换矩阵；
+        // 带裁剪/透明度/滤镜的外壳不剥，避免渲染走样，整组作一层
+        var acc = new DOMMatrix();
+        var guard = 0;
+        while (roots.length === 1 && roots[0].tagName === 'g' &&
+               !(roots[0].dataset && (roots[0].dataset.name || roots[0].dataset.locked)) &&
+               !roots[0].hasAttribute('clip-path') &&
+               !roots[0].hasAttribute('mask') &&
+               !roots[0].hasAttribute('filter') &&
+               !roots[0].hasAttribute('opacity') &&
+               guard++ < 12) {
+          acc = acc.multiply(localMatrix(roots[0]));
+          var next = [];
+          Array.prototype.slice.call(roots[0].childNodes).forEach(function (child) {
+            if (child.nodeType !== 1) return;
+            if (child.tagName === 'defs') defsNodes.push(child);
+            else next.push(child);
+          });
+          if (!next.length) break;
+          roots = next;
+        }
+        var isIdentity = acc.a === 1 && acc.b === 0 && acc.c === 0 &&
+          acc.d === 1 && acc.e === 0 && acc.f === 0;
+        // 元素太多时先合并相邻同类，还多就分段合并，图层面板才用得动
+        var groups = roots.map(function (el) { return [el]; });
+        if (groups.length > 200) {
+          var merged = [];
+          roots.forEach(function (el) {
+            var last = merged[merged.length - 1];
+            if (last && classifyNode(last[0]) === classifyNode(el)) last.push(el);
+            else merged.push([el]);
+          });
+          groups = merged;
+        }
+        if (groups.length > 200) {
+          var chunk = Math.ceil(groups.length / 200), chunked = [];
+          for (var gi = 0; gi < groups.length; gi += chunk) {
+            var flat = [];
+            groups.slice(gi, gi + chunk).forEach(function (g) {
+              flat = flat.concat(g);
+            });
+            chunked.push(flat);
+          }
+          groups = chunked;
+        }
+        var counters = {};
+        layers = groups.map(function (els) {
+          var type = classifyNode(els[0]);
+          counters[type] = (counters[type] || 0) + 1;
+          var name = (els.length === 1 && els[0].dataset && els[0].dataset.name) ||
+            (type + counters[type]);
+          if (els.length === 1 && els[0].tagName === 'g' && isIdentity) {
+            els[0].dataset.name = name;
+            return els[0];
+          }
+          var g = document.createElementNS(SVGNS, 'g');
+          g.dataset.name = name;
+          if (!isIdentity) setLocalMatrix(g, acc);
+          els.forEach(function (el) { g.appendChild(el); });
+          return g;
+        });
+      }
+
+      defsNodes.forEach(function (d) { tmp.appendChild(d); });
+      layers.forEach(function (l) { tmp.appendChild(l); });
+
+      // 整体范围（图层自身变换要算进去，getBBox 不含自身 transform）
+      var union = null;
+      layers.forEach(function (l) {
+        try {
+          var b = l.getBBox(), m = localMatrix(l);
+          if (!(b.width > 0) && !(b.height > 0)) return;
+          [[b.x, b.y], [b.x + b.width, b.y],
+           [b.x + b.width, b.y + b.height], [b.x, b.y + b.height]
+          ].forEach(function (p) {
+            var pt = new DOMPoint(p[0], p[1]).matrixTransform(m);
+            if (!union) union = { x1: pt.x, y1: pt.y, x2: pt.x, y2: pt.y };
+            union.x1 = Math.min(union.x1, pt.x);
+            union.y1 = Math.min(union.y1, pt.y);
+            union.x2 = Math.max(union.x2, pt.x);
+            union.y2 = Math.max(union.y2, pt.y);
+          });
+        } catch (e) { /* 量不出的层跳过 */ }
+      });
+      if (!union || !(union.x2 > union.x1) || !(union.y2 > union.y1)) {
+        console.warn('[editor] 转换结果为空，退回参考图层');
+        return null;
+      }
+      // 内容几乎全落在画板外（坐标系对不上）时缩放平移回画板内，
+      // 而不是直接退回参考图；正常出血（部分在外）保持原样不动
+      var bw = union.x2 - union.x1, bh = union.y2 - union.y1;
+      var ix = Math.max(0, Math.min(union.x2, vb.x + vb.w) - Math.max(union.x1, vb.x));
+      var iy = Math.max(0, Math.min(union.y2, vb.y + vb.h) - Math.max(union.y1, vb.y));
+      if ((ix * iy) / (bw * bh) < 0.1) {
+        console.warn('[editor] 转换内容落在画板外，已归一化回画板内', union, vb);
+        var s = Math.min(vb.w / bw, vb.h / bh);
+        var norm = new DOMMatrix()
+          .translate(vb.x + vb.w / 2, vb.y + vb.h / 2).scale(s)
+          .translate(-(union.x1 + bw / 2), -(union.y1 + bh / 2));
+        layers.forEach(function (l) {
+          setLocalMatrix(l, norm.multiply(localMatrix(l)));
+        });
+      }
+      return { vb: vb, html: tmp.innerHTML };
+    } finally {
+      tmp.remove();
     }
-    Array.prototype.slice.call(src.childNodes).forEach(function (child) {
-      var c = cloneSvgNode(child);
-      if (c) host.appendChild(c);
-    });
-    overlay = document.createElementNS(SVGNS, 'g');
-    overlay.id = '__overlay';
-    artboard.appendChild(overlay);
-    selected = null;
-    undoStack = []; redoStack = [];
-    pushUndo();
-    fitView(); renderLayers(); syncProps();
-    return true;
   }
 
   var PDF_WORKER = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
-  // AI 是 PDF 兼容格式：用 PDF.js 把第一页转成 SVG 载入编辑；
-  // 转不了就渲染成高清图作锁定参考图层（测试版做法，正式版由服务器转换）
+  // 渲染一页小图作画板标签缩略图
+  function renderPageThumb(page, viewport) {
+    var scale = Math.min(1, 200 / viewport.width);
+    var vp = page.getViewport({ scale: scale });
+    var canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.ceil(vp.width));
+    canvas.height = Math.max(1, Math.ceil(vp.height));
+    var ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#fff';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    return page.render({ canvasContext: ctx, viewport: vp }).promise
+      .then(function () { return canvas.toDataURL('image/jpeg', 0.85); })
+      .catch(function () { return null; });
+  }
+  // 转换单个画板/页：矢量优先，失败退回高清参考图层（只影响这一板）
+  function convertPage(pdf, pageNum) {
+    return pdf.getPage(pageNum).then(function (page) {
+      var viewport = page.getViewport({ scale: 1 });
+      var vb = { x: 0, y: 0, w: Math.round(viewport.width), h: Math.round(viewport.height) };
+      function rasterFallback(reason) {
+        console.warn('[editor] 画板' + pageNum + ' 矢量转换未成功，退回参考图层：', reason);
+        var vp = page.getViewport({ scale: 3 });
+        var canvas = document.createElement('canvas');
+        canvas.width = Math.ceil(vp.width);
+        canvas.height = Math.ceil(vp.height);
+        return page.render({
+          canvasContext: canvas.getContext('2d'), viewport: vp
+        }).promise.then(function () {
+          return {
+            name: '画板' + pageNum, vb: vb, kind: 'raster',
+            thumb: null,
+            html: '<g data-name="参考图层" data-locked="1">' +
+              '<image href="' + canvas.toDataURL('image/png') +
+              '" x="0" y="0" width="' + vb.w + '" height="' + vb.h + '"/></g>'
+          };
+        });
+      }
+      var vector = !pdfjsLib.SVGGraphics
+        ? Promise.reject(new Error('SVGGraphics 不可用'))
+        : page.getOperatorList().then(function (opList) {
+            var gfx = new pdfjsLib.SVGGraphics(page.commonObjs, page.objs);
+            try { gfx.embedFonts = true; } catch (e) { /* 旧版本无此选项 */ }
+            return gfx.getSVG(opList, viewport);
+          }).then(function (svgEl) {
+            var built = buildArtboardFromSvgText(
+              new XMLSerializer().serializeToString(svgEl));
+            if (!built) throw new Error('转换结果为空');
+            return { name: '画板' + pageNum, vb: built.vb, html: built.html,
+                     kind: 'vector', thumb: null };
+          });
+      return vector.catch(function (err) {
+        return rasterFallback(err && err.message);
+      }).then(function (ab) {
+        return renderPageThumb(page, viewport).then(function (thumb) {
+          ab.thumb = thumb;
+          return ab;
+        });
+      });
+    });
+  }
+
+  // AI 是 PDF 兼容格式：把全部画板/页逐个转成 SVG 载入编辑，
+  // 上方标签条切换（测试版做法，正式版由服务器转换）
   function openPdfSource(file, displayName) {
     var label = displayName || file.name;
     if (!window.pdfjsLib) {
@@ -931,57 +1246,40 @@
     return file.arrayBuffer().then(function (buf) {
       return pdfjsLib.getDocument({ data: buf }).promise;
     }).then(function (pdf) {
-      return pdf.getPage(1).then(function (page) {
-        var viewport = page.getViewport({ scale: 1 });
-        var pageNote = pdf.numPages > 1
-          ? '（共 ' + pdf.numPages + ' 个画板/页，测试版先打开第 1 个）' : '';
-        function fallbackImage() {
-          var scale = 3;
-          var vp = page.getViewport({ scale: scale });
-          var canvas = document.createElement('canvas');
-          canvas.width = Math.ceil(vp.width);
-          canvas.height = Math.ceil(vp.height);
-          return page.render({
-            canvasContext: canvas.getContext('2d'), viewport: vp
-          }).promise.then(function () {
-            var w = Math.round(viewport.width), h = Math.round(viewport.height);
-            var svg = '<svg xmlns="' + SVGNS + '" viewBox="0 0 ' + w + ' ' + h + '">' +
-              '<g data-name="参考图层" data-locked="1">' +
-              '<image href="' + canvas.toDataURL('image/png') +
-              '" x="0" y="0" width="' + w + '" height="' + h + '"/></g></svg>';
-            if (!loadSvgText(svg)) throw new Error('源文件打开失败');
-            toast('测试版转换未成功，已把「' + label +
-              '」作为参考图层打开（锁定），可在上面加文字/图形' + pageNote);
+      var total = pdf.numPages;
+      var count = Math.min(total, 100);
+      var btn = $('#btn-upload-source');
+      var list = [];
+      var chain = Promise.resolve();
+      for (var i = 1; i <= count; i++) {
+        (function (pageNum) {
+          chain = chain.then(function () {
+            btn.textContent = '⏳ 正在打开源文件…（画板 ' + pageNum + '/' + count + '）';
+            return convertPage(pdf, pageNum).then(function (ab) {
+              list.push(ab);
+            });
           });
+        })(i);
+      }
+      return chain.then(function () {
+        loadArtboards(list);
+        var rasterCount = list.filter(function (a) { return a.kind === 'raster'; }).length;
+        var msg;
+        if (count > 1) {
+          msg = '已打开源文件「' + label + '」，共 ' + count +
+            ' 个画板，点上方标签切换编辑';
+        } else {
+          msg = '已打开源文件「' + label + '」，可直接编辑';
         }
-        if (!pdfjsLib.SVGGraphics) return fallbackImage();
-        return page.getOperatorList().then(function (opList) {
-          var gfx = new pdfjsLib.SVGGraphics(page.commonObjs, page.objs);
-          try { gfx.embedFonts = true; } catch (e) { /* 旧版本无此选项 */ }
-          return gfx.getSVG(opList, viewport);
-        }).then(function (svgEl) {
-          var text = new XMLSerializer().serializeToString(svgEl);
-          if (!loadSvgText(text, '源文件')) throw new Error('转换结果读不出来');
-          // 安全网：转换结果若为空或完全落在画板外，退回参考图层，
-          // 不能报成功却给一张白画布
-          var grp = artboard.querySelector(':scope > g[data-name="源文件"]');
-          var vb = (artboard.getAttribute('viewBox') || '0 0 0 0')
-            .split(/[\s,]+/).map(Number);
-          var ok = false;
-          try {
-            var bb = grp.getBBox();
-            ok = bb.width > 0 && bb.height > 0 &&
-              bb.x < vb[0] + vb[2] && bb.x + bb.width > vb[0] &&
-              bb.y < vb[1] + vb[3] && bb.y + bb.height > vb[1];
-          } catch (e) { ok = false; }
-          if (!ok) return fallbackImage();
-          toast('已打开源文件「' + label + '」，可直接编辑' + pageNote);
-        }).catch(function () {
-          return fallbackImage();
-        });
+        if (total > count) msg += '（文件共 ' + total + ' 个画板，测试版先打开前 ' + count + ' 个）';
+        if (rasterCount) {
+          msg += '；其中 ' + rasterCount +
+            ' 个画板转换未成功，已作锁定参考图层打开，可在上面加内容';
+        }
+        toast(msg);
       });
     }).catch(function (err) {
-      if (err && /参考图层|打开失败/.test(err.message)) throw err;
+      console.warn('[editor] 源文件打开失败：', err);
       throw new Error('这个源文件读不出来（可能不是 PDF 兼容版 AI），' +
         '测试版无法打开，正式版由服务器转换');
     });
@@ -994,8 +1292,13 @@
     var btn = $('#btn-upload-source');
     if (ext === 'svg') {
       return file.text().then(function (text) {
-        if (loadSvgText(text)) toast('已打开源文件「' + label + '」');
-        else toast('这个 SVG 源文件读不出来');
+        var built = buildArtboardFromSvgText(text);
+        if (built) {
+          loadArtboards([{ name: '画板1', vb: built.vb, html: built.html, thumb: null }]);
+          toast('已打开源文件「' + label + '」');
+        } else {
+          toast('这个 SVG 源文件读不出来');
+        }
       });
     }
     if (ext === 'ai' || ext === 'pdf') {
@@ -1017,12 +1320,11 @@
 
   /* 下载示例源文件：samples/ 下的 base64 分片拼回 PDF 兼容版 .ai，
      供「上传源文件」测试（下载后选这个文件上传，应转成可编辑图层）。 */
-  $('#btn-download-sample').onclick = function () {
-    var btn = this;
+  function downloadSample(btn, base, outName, okMsg) {
     setBusy(btn, true, '⏳ 正在准备示例…');
     var parts = [];
     function fetchPart(i) {
-      var name = 'samples/sample-ad.ai.b64.part' +
+      var name = 'samples/' + base + '.b64.part' +
         (i < 10 ? '0' + i : i) + '.txt';
       return fetch(name).then(function (res) {
         if (!res.ok) {
@@ -1039,11 +1341,19 @@
       var bin = atob(parts.join(''));
       var bytes = new Uint8Array(bin.length);
       for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-      download(new Blob([bytes], { type: 'application/pdf' }), '示例广告.ai');
-      toast('已下载「示例广告.ai」，再点「上传源文件」选它测试');
+      download(new Blob([bytes], { type: 'application/pdf' }), outName);
+      toast(okMsg);
     }).catch(function (err) {
       toast(err.message || '示例源文件下载失败');
     }).then(function () { setBusy(btn, false); });
+  }
+  $('#btn-download-sample').onclick = function () {
+    downloadSample(this, 'sample-ad.ai', '示例广告.ai',
+      '已下载「示例广告.ai」，再点「上传源文件」选它测试');
+  };
+  $('#btn-download-multi').onclick = function () {
+    downloadSample(this, 'sample-multi.ai', '示例多画板.ai',
+      '已下载「示例多画板.ai」（3 个画板），再点「上传源文件」选它测试');
   };
 
   /* ---------- 导出 ---------- */
@@ -1085,49 +1395,86 @@
   };
 
   /* 保存源文件：把画布渲染成 PDF，存为 PDF 兼容版 .ai（Illustrator 可打开）。
-     画板单位按 mm 计。测试版在浏览器生成，正式版由服务器生成并存回广告库。 */
+     多画板时每个画板一页，全部存进同一个文件。画板单位按 mm 计。
+     测试版在浏览器用 jsPDF + svg2pdf 生成，正式版由服务器生成并存回广告库。 */
+  function boardSvgElement(ab) {
+    var el = document.createElementNS(SVGNS, 'svg');
+    el.setAttribute('xmlns', SVGNS);
+    el.setAttribute('viewBox',
+      ab.vb.x + ' ' + ab.vb.y + ' ' + ab.vb.w + ' ' + ab.vb.h);
+    el.setAttribute('width', ab.vb.w);
+    el.setAttribute('height', ab.vb.h);
+    el.innerHTML = ab.html;
+    // svg2pdf 需要元素在文档里才能算样式，先离屏挂载
+    el.style.position = 'absolute';
+    el.style.left = '-99999px';
+    el.style.top = '0';
+    document.body.appendChild(el);
+    return el;
+  }
+  function renderBoardToDoc(doc, ab) {
+    var el = boardSvgElement(ab);
+    var opts = { x: 0, y: 0, width: ab.vb.w, height: ab.vb.h };
+    var p;
+    if (typeof doc.svg === 'function') p = doc.svg(el, opts);
+    else if (window.svg2pdf && typeof window.svg2pdf.svg2pdf === 'function') {
+      p = window.svg2pdf.svg2pdf(el, doc, opts);
+    } else {
+      el.remove();
+      return Promise.reject(new Error('保存组件不可用'));
+    }
+    return p.then(function () { el.remove(); },
+                  function (err) { el.remove(); throw err; });
+  }
+  function saveBoardsAsAi(boards) {
+    if (!window.jspdf || !window.jspdf.jsPDF) {
+      return Promise.reject(new Error('保存组件没加载出来'));
+    }
+    var first = boards[0];
+    var doc = new window.jspdf.jsPDF({
+      unit: 'mm',
+      format: [first.vb.w, first.vb.h],
+      orientation: first.vb.w > first.vb.h ? 'landscape' : 'portrait',
+      compress: true
+    });
+    var chain = Promise.resolve();
+    boards.forEach(function (ab, i) {
+      chain = chain.then(function () {
+        if (i > 0) {
+          doc.addPage([ab.vb.w, ab.vb.h],
+            ab.vb.w > ab.vb.h ? 'landscape' : 'portrait');
+        }
+        return renderBoardToDoc(doc, ab);
+      });
+    });
+    return chain.then(function () { return doc; });
+  }
   $('#btn-save-ai').onclick = function () {
     var btn = this;
     setBusy(btn, true, '⏳ 正在保存源文件…');
-    var vb = viewBox();
-    var clone = artboard.cloneNode(true);
-    var ov = clone.querySelector('#__overlay');
-    if (ov) ov.remove();
-    clone.removeAttribute('id');
-    clone.setAttribute('xmlns', SVGNS);
-    clone.setAttribute('width', vb.w);
-    clone.setAttribute('height', vb.h);
-    // svg2pdf 需要元素在文档里才能算样式，先离屏挂载
-    clone.style.position = 'absolute';
-    clone.style.left = '-99999px';
-    clone.style.top = '0';
-    document.body.appendChild(clone);
-    function done() { clone.remove(); setBusy(btn, false); }
-    Promise.resolve().then(function () {
-      if (!window.jspdf || !window.jspdf.jsPDF) {
-        throw new Error('保存组件没加载出来');
-      }
-      var doc = new window.jspdf.jsPDF({
-        unit: 'mm',
-        format: [vb.w, vb.h],
-        orientation: vb.w > vb.h ? 'landscape' : 'portrait',
-        compress: true
-      });
-      var opts = { x: 0, y: 0, width: vb.w, height: vb.h };
-      if (typeof doc.svg === 'function') return doc.svg(clone, opts).then(function () { return doc; });
-      if (window.svg2pdf && typeof window.svg2pdf.svg2pdf === 'function') {
-        return window.svg2pdf.svg2pdf(clone, doc, opts).then(function () { return doc; });
-      }
-      throw new Error('保存组件不可用');
-    }).then(function (doc) {
+    captureCurrent();
+    var boards = artboards.length ? artboards.slice() : [{
+      vb: viewBox(), html: snapshot()
+    }];
+    saveBoardsAsAi(boards).then(function (doc) {
       download(doc.output('blob'), '广告源文件.ai');
-      toast('源文件已保存：广告源文件.ai（PDF 兼容版，Illustrator 可打开）');
-      done();
+      toast(boards.length > 1
+        ? '源文件已保存：广告源文件.ai（共 ' + boards.length +
+          ' 个画板，PDF 兼容版，Illustrator 可打开）'
+        : '源文件已保存：广告源文件.ai（PDF 兼容版，Illustrator 可打开）');
+    }).catch(function (err) {
+      console.warn('[editor] 多画板保存失败，退回只存当前画板：', err);
+      if (boards.length > 1) {
+        return saveBoardsAsAi([boards[currentAB]]).then(function (doc) {
+          download(doc.output('blob'), '广告源文件.ai');
+          toast('全部画板一起保存失败，已只保存当前画板为「广告源文件.ai」');
+        });
+      }
+      throw err;
     }).catch(function () {
       download(new Blob([exportSvgText(1)], { type: 'image/svg+xml' }), '广告源文件.svg');
       toast('保存 .ai 失败，已改为下载 SVG 源文件');
-      done();
-    });
+    }).then(function () { setBusy(btn, false); });
   };
 
   /* ---------- 快捷键 ---------- */
@@ -1146,7 +1493,8 @@
     } else if ((e.key === 'Delete' || e.key === 'Backspace') && selected) {
       e.preventDefault(); deleteSelected();
     } else if (e.key === 'Escape') {
-      if (!wheel.hidden) closeWheel(); else select(null);
+      if (!$('#artboard-overview').hidden) $('#artboard-overview').hidden = true;
+      else if (!wheel.hidden) closeWheel(); else select(null);
     } else if (selected && e.key.indexOf('Arrow') === 0) {
       e.preventDefault();
       var step = e.shiftKey ? 10 : 1;
@@ -1168,6 +1516,13 @@
   renderLayers();
   renderLibrary();
   fitView();
+  // 预置示例广告算一个画板（单画板时不显示切换条）
+  artboards = [{
+    name: '画板1', vb: viewBox(), html: snapshot(), thumb: null,
+    undoStack: undoStack, redoStack: redoStack
+  }];
+  currentAB = 0;
+  renderTabs();
   var params = new URLSearchParams(location.search);
   var adId = params.get('adId');
   var adName = params.get('ad');

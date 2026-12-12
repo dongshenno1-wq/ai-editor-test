@@ -18,6 +18,7 @@
     <button id="btn-upload-source" type="button" class="pri-blue">⬆ 上传源文件</button>
     <input id="file-source" type="file" accept=".ai,.pdf,.svg,application/pdf,image/svg+xml" hidden>
     <button id="btn-download-sample" type="button" title="下载一个示例 .ai 源文件，再用「上传源文件」打开它测试">⬇ 下载示例源文件</button>
+    <button id="btn-download-multi" type="button" title="下载含 3 个画板的示例 .ai，测试多画板打开与切换">⬇ 下载多画板示例</button>
     <button id="btn-cutout-upload" type="button">✂️ 上传图片并抠图</button>
     <input id="file-cutout" type="file" accept="image/*" hidden>
   </div>
@@ -46,10 +47,15 @@
   <aside id="layers-panel">
     <h3>图层</h3>
     <ul id="layers"></ul>
-    <p class="hint">👁 显示/隐藏 · 🔒 锁定<br>↑↓ 调整上下顺序<br>刀模线图层已锁定，仅作参考</p>
+    <p class="hint">👁 显示/隐藏 · 🔒 锁定<br>↑↓ 调整上下顺序<br>刀模线图层已锁定，仅作参考<br>打开源文件时按内容分组解析图层（文字/图片/图形）；Illustrator 原图层名需正式版服务器转换</p>
   </aside>
 
   <main id="stage">
+    <!-- 多画板切换条：源文件含多个画板/页时出现 -->
+    <div id="artboard-tabs" hidden>
+      <button id="btn-overview" type="button" title="查看全部画板">▦ 全部画板</button>
+      <div id="artboard-tab-list"></div>
+    </div>
     <div id="viewport">
       <!-- 示例广告：价格牌样式，600×900 -->
       <svg id="artboard" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 900" width="600" height="900">
@@ -157,6 +163,17 @@
       <p class="hint">点击素材插入画布。这里与广告库「素材库」共用同一份素材（保存在本机浏览器），在素材库上传的商标会出现在这里。</p>
     </section>
   </aside>
+</div>
+
+<!-- 全部画板全览 -->
+<div id="artboard-overview" hidden>
+  <div id="overview-box">
+    <div id="overview-head">
+      <span>全部画板（点击进入编辑）</span>
+      <button id="btn-overview-close" type="button">✕ 关闭</button>
+    </div>
+    <div id="overview-grid"></div>
+  </div>
 </div>
 
 <!-- 基础图形滚轮表 -->
