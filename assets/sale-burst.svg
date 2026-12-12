@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-10 -4 220 212">
+  <path d="M100 4 L116 34 L148 16 L152 50 L186 42 L176 74 L208 78 L188 104 L208 130 L176 134 L186 166 L152 158 L148 192 L116 174 L100 204 L84 174 L52 192 L48 158 L14 166 L24 134 L-8 130 L12 104 L-8 78 L24 74 L14 42 L48 50 L52 16 L84 34 Z" fill="#d90429" transform="translate(0 -2) scale(0.96)"/>
+  <text x="100" y="92" text-anchor="middle" font-family="'Noto Sans SC',sans-serif" font-size="34" font-weight="800" fill="#ffffff">SALE</text>
+  <text x="100" y="128" text-anchor="middle" font-family="'Noto Sans SC',sans-serif" font-size="26" font-weight="700" fill="#ffe66d">80% OFF</text>
+</svg>
