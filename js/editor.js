@@ -1172,18 +1172,26 @@
   var adId = params.get('adId');
   var adName = params.get('ad');
   if (adId && window.NearBearAdsDB) {
-    // 从广告库卡片进入：取回本机存的源文件，走与「上传源文件」相同的转换
-    NearBearAdsDB.getAd(adId).then(function (ad) {
-      if (!ad || !ad.blob) {
+    // 从广告库卡片进入：取回本机存的源文件，走与「上传源文件」相同的转换。
+    // 刚从首页跳过来时本机存储连接可能还没就绪/已被浏览器关闭，
+    // 第一次取不到先等一下重试，不要立刻报「找不到」。
+    toast('正在打开广告…');
+    var tryOpenAd = function (isRetry) {
+      return NearBearAdsDB.getAd(adId).then(function (ad) {
+        if (!ad || !ad.blob) throw new Error('not-found');
+        var file = new File([ad.blob], ad.fileName,
+          { type: ad.blob.type || 'application/octet-stream' });
+        openSourceFile(file, ad.name);
+      }).catch(function () {
+        if (!isRetry) {
+          return new Promise(function (resolve) {
+            setTimeout(resolve, 600);
+          }).then(function () { return tryOpenAd(true); });
+        }
         toast('这个广告找不到了（可能已删除），已打开示例广告');
-        return;
-      }
-      var file = new File([ad.blob], ad.fileName,
-        { type: ad.blob.type || 'application/octet-stream' });
-      openSourceFile(file, ad.name);
-    }).catch(function () {
-      toast('这个广告找不到了（可能已删除），已打开示例广告');
-    });
+      });
+    };
+    tryOpenAd(false);
   } else if (adName) {
     toast('已打开广告「' + adName + '」的源文件（测试版示例内容，可直接编辑）');
   }

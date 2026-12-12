@@ -17,6 +17,38 @@
     clearTimeout(toastTimer);
     toastTimer = setTimeout(function () { t.hidden = true; }, 3200);
   }
+  /* 页内确认弹窗（不用原生 confirm：部分内嵌浏览器里不可靠/被拦截） */
+  var confirmResolve = null;
+  function confirmModal(message, confirmText) {
+    var m = $('#confirm-modal');
+    if (!m) {
+      m = document.createElement('div');
+      m.id = 'confirm-modal';
+      m.hidden = true;
+      m.innerHTML =
+        '<div class="box"><p id="confirm-msg"></p>' +
+        '<div class="row">' +
+        '<button type="button" id="confirm-cancel">取消</button>' +
+        '<button type="button" id="confirm-ok" class="danger-solid"></button>' +
+        '</div></div>';
+      document.body.appendChild(m);
+      var settle = function (v) {
+        m.hidden = true;
+        if (confirmResolve) { var r = confirmResolve; confirmResolve = null; r(v); }
+      };
+      m.querySelector('#confirm-cancel').onclick = function () { settle(false); };
+      m.querySelector('#confirm-ok').onclick = function () { settle(true); };
+      m.addEventListener('click', function (e) { if (e.target === m) settle(false); });
+      document.addEventListener('keydown', function (e) {
+        if (!m.hidden && e.key === 'Escape') settle(false);
+      });
+    }
+    m.querySelector('#confirm-msg').textContent = message;
+    m.querySelector('#confirm-ok').textContent = confirmText || '确定';
+    m.hidden = false;
+    m.querySelector('#confirm-cancel').focus();
+    return new Promise(function (resolve) { confirmResolve = resolve; });
+  }
   function esc(s) {
     return String(s).replace(/[&<>"']/g, function (c) {
       return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
@@ -139,13 +171,16 @@
     } else downloadSample(ad);
   }
   function deleteUserAd(ad) {
-    if (!confirm('删除广告「' + ad.name + '」？源文件会一起从本机删掉。')) return;
-    NearBearAdsDB.deleteAd(ad.id).then(function () {
-      state.userAds = state.userAds.filter(function (a) { return a.id !== ad.id; });
-      $('#viewer').hidden = true;
-      renderAll();
-      toast('已删除广告「' + ad.name + '」');
-    }).catch(function (err) { toast(err.message); });
+    confirmModal('确定删除这张广告吗？「' + ad.name + '」的源文件会一起从本机删掉。', '删除')
+      .then(function (ok) {
+        if (!ok) return;
+        return NearBearAdsDB.deleteAd(ad.id).then(function () {
+          state.userAds = state.userAds.filter(function (a) { return a.id !== ad.id; });
+          $('#viewer').hidden = true;
+          renderAll();
+          toast('已删除广告「' + ad.name + '」');
+        });
+      }).catch(function () { toast('删除失败，请重试一次'); });
   }
   function userThumbHtml(ad) {
     if (ad.thumb) return '<img alt="">';
@@ -294,10 +329,12 @@
         toast('已改名');
       };
       card.querySelector('[data-act="del"]').onclick = function () {
-        if (!confirm('删除素材「' + a.name + '」？')) return;
-        saveAssets(uploadedAssets().filter(function (x) { return x.id !== a.id; }));
-        renderAll();
-        toast('已删除素材「' + a.name + '」');
+        confirmModal('确定删除素材「' + a.name + '」吗？', '删除').then(function (ok) {
+          if (!ok) return;
+          saveAssets(uploadedAssets().filter(function (x) { return x.id !== a.id; }));
+          renderAll();
+          toast('已删除素材「' + a.name + '」');
+        });
       };
       grid.appendChild(card);
     });
@@ -429,7 +466,9 @@
       renderAll();
       toast('广告已导入「' + record.name + '」，点卡片「编辑源文件」打开编辑');
     }).catch(function (err) {
-      toast(err.message || '广告导入失败');
+      // 只显示中文友好提示，不把浏览器英文异常抛给用户
+      toast(err && err.friendly ? err.message
+        : '广告导入失败，请重试一次（若一直失败，换个浏览器试试）');
     }).then(function () {
       btn.disabled = false;
       btn.textContent = oldText;
