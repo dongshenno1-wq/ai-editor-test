@@ -92,8 +92,10 @@
     // 多画板时上方有标签条，画布避开它
     var topPad = (typeof artboards !== 'undefined' && artboards.length > 1) ? 100 : 0;
     zoom = Math.min((r.width - 60) / vb.w, (r.height - 60 - topPad) / vb.h, 1.5);
-    panX = (r.width - vb.w * zoom) / 2 - vb.x * zoom;
-    panY = topPad + (r.height - topPad - vb.h * zoom) / 2 - vb.y * zoom;
+    // SVG 元素宽高等于 vb.w/vb.h，viewBox 原点已由浏览器映射到元素左上角；
+    // 平移只负责把元素居中，不能再减 vb.x/vb.y（私有解析的画布原点常为负数）。
+    panX = (r.width - vb.w * zoom) / 2;
+    panY = topPad + (r.height - topPad - vb.h * zoom) / 2;
     applyView();
   }
   function zoomAt(cx, cy, factor) {
@@ -106,9 +108,10 @@
   // 屏幕坐标 → 画板坐标
   function toArtboard(clientX, clientY) {
     var r = stage.getBoundingClientRect();
+    var vb = viewBox();
     return {
-      x: (clientX - r.left - panX) / zoom,
-      y: (clientY - r.top - panY) / zoom
+      x: vb.x + (clientX - r.left - panX) / zoom,
+      y: vb.y + (clientY - r.top - panY) / zoom
     };
   }
   stage.addEventListener('wheel', function (e) {
@@ -257,9 +260,13 @@
     }
     if (!artboard.contains(el) || el.closest('#__overlay')) return;
     if (isLocked(el)) { toast('该图层已锁定（如刀模线），不能编辑'); return; }
-    // 插入的素材组整体选中；其余选中被点到的元素本身
-    var assetGroup = el.closest('[data-asset]');
+    // 插入的素材组/链接图占位组整体选中；其余选中被点到的元素本身
+    var assetGroup = el.closest('[data-asset]') || el.closest('[data-relink]');
     select(assetGroup || el);
+    if (assetGroup && assetGroup.dataset.relink) {
+      toast('链接图「' + assetGroup.dataset.relink.split(/[\\/]/).pop() +
+        '」未嵌入文件，点右侧「重新链接图片」或双击占位框补图');
+    }
     drag = {
       type: 'move', start: toArtboard(e.clientX, e.clientY), moved: false
     };
@@ -344,6 +351,12 @@
   /* ---------- 双击文字：行内编辑 ---------- */
   stage.addEventListener('dblclick', function (e) {
     var el = e.target;
+    var relinkGroup = el && el.closest && el.closest('[data-relink]');
+    if (relinkGroup && !isLocked(relinkGroup)) {
+      select(relinkGroup);
+      openRelinkPicker(relinkGroup);
+      return;
+    }
     if (!el || el.tagName !== 'text' || isLocked(el)) return;
     select(el);
     var pts = bboxCorners(el);
@@ -355,8 +368,9 @@
     var input = document.createElement('input');
     input.id = 'text-editor-overlay';
     input.value = el.textContent;
-    input.style.left = (panX + minX * zoom) + 'px';
-    input.style.top = (panY + minY * zoom) + 'px';
+    var vb = viewBox();
+    input.style.left = (panX + (minX - vb.x) * zoom) + 'px';
+    input.style.top = (panY + (minY - vb.y) * zoom) + 'px';
     input.style.width = Math.max(120, (maxX - minX) * zoom + 20) + 'px';
     input.style.height = Math.max(30, (maxY - minY) * zoom + 10) + 'px';
     input.style.fontSize = Math.max(14, (parseFloat(el.getAttribute('font-size')) || 24) * zoom * 0.8) + 'px';
@@ -455,6 +469,7 @@
     $('#row-fontsize').hidden = !isText;
     $('#row-bold').hidden = !isText;
     $('#prop-cutout').hidden = !isImg;
+    $('#prop-relink').hidden = !(el.dataset && el.dataset.relink);
     if (isText) {
       $('#prop-text').value = el.textContent;
       $('#prop-fontsize').value = parseFloat(el.getAttribute('font-size')) || 24;
@@ -543,6 +558,54 @@
   }
   $('#prop-delete').onclick = deleteSelected;
   $('#prop-duplicate').onclick = duplicateSelected;
+
+  /* ---------- 链接图重新链接 ----------
+     私有数据解析出的链接图只有引用、没有图片数据，占位框带 data-relink；
+     选中后点属性面板按钮或双击占位框，选本地图片补回去（保持原框大小）。 */
+  var relinkTarget = null;
+  function openRelinkPicker(group) {
+    relinkTarget = group;
+    $('#file-relink').click();
+  }
+  $('#prop-relink').onclick = function () {
+    if (selected && selected.dataset && selected.dataset.relink) {
+      openRelinkPicker(selected);
+    }
+  };
+  $('#file-relink').addEventListener('change', function () {
+    var file = this.files[0];
+    this.value = '';
+    var group = relinkTarget ||
+      (selected && selected.dataset && selected.dataset.relink ? selected : null);
+    relinkTarget = null;
+    if (!file || !group || !artboard.contains(group)) return;
+    var reader = new FileReader();
+    reader.onload = function () {
+      var rect = group.querySelector('rect');
+      var x = rect ? rect.getAttribute('x') : 0;
+      var y = rect ? rect.getAttribute('y') : 0;
+      var w = rect ? rect.getAttribute('width') : 100;
+      var h = rect ? rect.getAttribute('height') : 100;
+      group.innerHTML = '';
+      var img = document.createElementNS(SVGNS, 'image');
+      img.setAttribute('href', reader.result);
+      img.setAttributeNS('http://www.w3.org/1999/xlink', 'xlink:href',
+        reader.result);
+      img.setAttribute('x', x);
+      img.setAttribute('y', y);
+      img.setAttribute('width', w);
+      img.setAttribute('height', h);
+      img.setAttribute('preserveAspectRatio', 'none');
+      group.appendChild(img);
+      group.removeAttribute('data-relink');
+      group.dataset.name = '图片：' + file.name;
+      select(group);
+      pushUndo(); renderLayers(); drawSelection();
+      toast('已重新链接图片「' + file.name + '」');
+    };
+    reader.onerror = function () { toast('图片读取失败'); };
+    reader.readAsDataURL(file);
+  });
 
   /* ---------- 插入元素 ---------- */
   function insertElement(el, name) {
@@ -1253,6 +1316,10 @@
       if (ab.kind === 'raster') {
         return ab.name + ' 参考图（' + reasonText(c.reason) + '）';
       }
+      if (c.viaPrivate) {
+        return ab.name + ' 私有数据解析：矢量（' +
+          (c.layerCount || '?') + '层）';
+      }
       var via = c.attemptLabel && c.attempt > 1
         ? '，' + c.attemptLabel : '';
       return ab.name + ' 矢量（' + (c.layerCount || '?') + '层' + via + '）';
@@ -1397,8 +1464,8 @@
   }
 
   var NO_PDF_COMPAT_MSG = '这个 .ai 保存时没有勾选『创建 PDF 兼容文件』，' +
-    'Illustrator 以外打不开里面的图层。请在 Illustrator 里另存为时勾选' +
-    '『创建 PDF 兼容文件』，再重新上传。';
+    '私有数据解析也没成功，图层打不开。请在 Illustrator 里另存为时勾选' +
+    '『创建 PDF 兼容文件』再重新上传，或把文件发来定位。';
   // 在文件字节里找 ASCII 标记（不把整份大文件转成字符串）
   function bytesContain(bytes, marker) {
     var m = [];
@@ -1455,6 +1522,46 @@
       (!info.hasFontMarker && !info.hasXObjectMarker);
   }
 
+  /* 私有数据解析：没勾 PDF 兼容的 .ai，PDF 层是空白占位页，
+     用自研解析器（js/ai-parser.js）直接解析 Illustrator 私有数据，
+     图层/画板/路径/文字/嵌入图全部可编辑；链接图生成占位框待重新链接。
+     PDF 转换全部退回参考图时也走这条路。成功返回 true。 */
+  function tryPrivateParse(file, label) {
+    if (!window.AiPrivateParser) return Promise.resolve(false);
+    var btn = $('#btn-upload-source');
+    return file.arrayBuffer().then(function (buf) {
+      if (!AiPrivateParser.hasPrivateData(buf)) return false;
+      btn.textContent = '⏳ 正在解析源文件… 0%';
+      return AiPrivateParser.parse(buf, {
+        onProgress: function (frac) {
+          btn.textContent = '⏳ 正在解析源文件… ' +
+            Math.round(frac * 100) + '%';
+        }
+      }).then(function (result) {
+        loadArtboards(result.artboards);
+        showConversionNotice(result.artboards, label);
+        var placed = (result.report.placed || []).filter(function (p) {
+          return p.kind === 'placed-file';
+        });
+        var msg = '已打开源文件「' + label + '」（私有数据解析';
+        if (result.artboards.length > 1) {
+          msg += '，共 ' + result.artboards.length +
+            ' 个画板，点上方标签切换编辑';
+        }
+        msg += '）';
+        if (placed.length) {
+          msg += '；' + placed.length +
+            ' 张链接图未嵌入文件，点品红色占位框重新链接';
+        }
+        toast(msg);
+        return true;
+      });
+    }).catch(function (err) {
+      console.warn('[editor] 私有数据解析失败：', err);
+      return false;
+    });
+  }
+
   // AI 是 PDF 兼容格式：把全部画板/页逐个转成 SVG 载入编辑，
   // 上方标签条切换（测试版做法，正式版由服务器转换）
   function openPdfSource(file, displayName) {
@@ -1493,22 +1600,39 @@
         })(i);
       }
       return chain.then(function () {
-        loadArtboards(list);
-        if (isNoPdfCompatAi(compatInfo, list, total)) {
-          console.warn('[editor] 检出无 PDF 兼容的 AI 文件：', compatInfo);
-          list.forEach(function (a) {
-            if (a.conversion) {
-              a.conversion.reason = {
-                category: 'no-pdf-compat',
-                label: '未创建 PDF 兼容文件',
-                message: 'PDF 层为空白占位页'
-              };
+        var noCompat = isNoPdfCompatAi(compatInfo, list, total);
+        var allRaster = list.length > 0 && list.every(function (a) {
+          return a.kind === 'raster';
+        });
+        // 没勾 PDF 兼容、或 PDF 转换全部退回参考图：改走私有数据解析
+        if (noCompat || allRaster) {
+          if (noCompat) {
+            console.warn('[editor] 检出无 PDF 兼容的 AI 文件，转私有数据解析：',
+              compatInfo);
+          }
+          return tryPrivateParse(file, label).then(function (ok) {
+            if (ok) return;
+            loadArtboards(list);
+            if (noCompat) {
+              list.forEach(function (a) {
+                if (a.conversion) {
+                  a.conversion.reason = {
+                    category: 'no-pdf-compat',
+                    label: '未创建 PDF 兼容文件',
+                    message: 'PDF 层为空白占位页'
+                  };
+                }
+              });
+              showConversionNotice(list, label, NO_PDF_COMPAT_MSG);
+              toast(NO_PDF_COMPAT_MSG);
+              return;
             }
+            showConversionNotice(list, label);
+            toast('已打开源文件「' + label +
+              '」，但转换失败已退回参考图层（原因见上方诊断条）');
           });
-          showConversionNotice(list, label, NO_PDF_COMPAT_MSG);
-          toast(NO_PDF_COMPAT_MSG);
-          return;
         }
+        loadArtboards(list);
         showConversionNotice(list, label);
         var rasterCount = list.filter(function (a) { return a.kind === 'raster'; }).length;
         var msg;
@@ -1531,9 +1655,13 @@
         toast(msg);
       });
     }).catch(function (err) {
-      console.warn('[editor] 源文件打开失败：', err);
-      throw new Error('这个源文件读不出来（可能不是 PDF 兼容版 AI），' +
-        '测试版无法打开，正式版由服务器转换');
+      console.warn('[editor] PDF 转换打开失败，试私有数据解析：', err);
+      return tryPrivateParse(file, label).then(function (ok) {
+        if (!ok) {
+          throw new Error('这个源文件读不出来（PDF 转换和私有数据解析都没成功），' +
+            '可把文件发来定位');
+        }
+      });
     });
   }
 
@@ -1631,7 +1759,11 @@
     download(new Blob([exportSvgText(1)], { type: 'image/svg+xml' }), '广告.svg');
   };
   $('#btn-export-png').onclick = function () {
-    var vb = viewBox(), scale = 2;
+    var vb = viewBox();
+    // 私有解析的整幅画布可达上万单位，按原尺寸导出会超过浏览器画布上限；
+    // 限制最长边 4096px、总像素约 1600 万，普通画板仍按 2 倍导出。
+    var scale = Math.min(2, 4096 / Math.max(vb.w, vb.h),
+      Math.sqrt(16777216 / Math.max(1, vb.w * vb.h)));
     var url = URL.createObjectURL(
       new Blob([exportSvgText(scale)], { type: 'image/svg+xml' }));
     var img = new Image();
@@ -1665,9 +1797,16 @@
     document.body.appendChild(el);
     return el;
   }
+  function boardPageSize(ab) {
+    // jsPDF 以 mm 计页尺寸，PDF 页面上限约 5080mm；私有解析的整幅画布
+    // 可达上万单位，不缩放会被截断。超限时整页等比缩小，内容不裁切。
+    var scale = Math.min(1, 4000 / Math.max(ab.vb.w, ab.vb.h));
+    return { w: ab.vb.w * scale, h: ab.vb.h * scale };
+  }
   function renderBoardToDoc(doc, ab) {
     var el = boardSvgElement(ab);
-    var opts = { x: 0, y: 0, width: ab.vb.w, height: ab.vb.h };
+    var size = boardPageSize(ab);
+    var opts = { x: 0, y: 0, width: size.w, height: size.h };
     var p;
     if (typeof doc.svg === 'function') p = doc.svg(el, opts);
     else if (window.svg2pdf && typeof window.svg2pdf.svg2pdf === 'function') {
@@ -1684,9 +1823,10 @@
       return Promise.reject(new Error('保存组件没加载出来'));
     }
     var first = boards[0];
+    var firstSize = boardPageSize(first);
     var doc = new window.jspdf.jsPDF({
       unit: 'mm',
-      format: [first.vb.w, first.vb.h],
+      format: [firstSize.w, firstSize.h],
       orientation: first.vb.w > first.vb.h ? 'landscape' : 'portrait',
       compress: true
     });
@@ -1694,7 +1834,8 @@
     boards.forEach(function (ab, i) {
       chain = chain.then(function () {
         if (i > 0) {
-          doc.addPage([ab.vb.w, ab.vb.h],
+          var size = boardPageSize(ab);
+          doc.addPage([size.w, size.h],
             ab.vb.w > ab.vb.h ? 'landscape' : 'portrait');
         }
         return renderBoardToDoc(doc, ab);

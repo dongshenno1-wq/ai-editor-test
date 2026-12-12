@@ -8,7 +8,7 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <!-- 开源字体库（Google Fonts，全部开源协议）：中文 / 泰文 / 英文展示 -->
 <link href="https://fonts.googleapis.com/css2?family=Anton&family=Archivo+Black&family=Bebas+Neue&family=Kanit:wght@400;700&family=Lato:wght@400;700&family=Ma+Shan+Zheng&family=Merriweather:wght@400;700&family=Mitr:wght@400;700&family=Montserrat:wght@400;700&family=Noto+Sans+SC:wght@400;700;900&family=Noto+Sans+TC:wght@400;700&family=Noto+Sans+Thai:wght@400;700&family=Noto+Serif+SC:wght@400;700&family=Open+Sans:wght@400;700&family=Oswald:wght@400;700&family=Pacifico&family=Playfair+Display:wght@400;700&family=Poppins:wght@400;700&family=Prompt:wght@400;700&family=Roboto:wght@400;700&family=Sarabun:wght@400;700&family=ZCOOL+KuaiLe&family=ZCOOL+QingKe+HuangYou&family=Zhi+Mang+Xing&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="css/editor.css?v=20261212c">
+<link rel="stylesheet" href="css/editor.css?v=20261212d">
 </head>
 <body>
 <header id="toolbar">
@@ -53,7 +53,7 @@
   <aside id="layers-panel">
     <h3>图层</h3>
     <ul id="layers"></ul>
-    <p class="hint">👁 显示/隐藏 · 🔒 锁定<br>↑↓ 调整上下顺序<br>刀模线图层已锁定，仅作参考<br>打开源文件时按内容分组解析图层（文字/图片/图形）；Illustrator 原图层名需正式版服务器转换</p>
+    <p class="hint">👁 显示/隐藏 · 🔒 锁定<br>↑↓ 调整上下顺序<br>刀模线图层已锁定，仅作参考<br>没勾 PDF 兼容的 .ai 用自研解析器直接解析私有数据图层；品红色占位框是未嵌入的链接图，点它重新链接</p>
   </aside>
 
   <main id="stage">
@@ -157,6 +157,7 @@
           <button id="prop-duplicate" type="button">复制</button>
           <button id="prop-delete" type="button" class="danger">删除</button>
           <button id="prop-cutout" type="button" hidden>✂️ 抠图</button>
+          <button id="prop-relink" type="button" hidden>🔗 重新链接图片</button>
         </div>
       </div>
     </section>
@@ -190,13 +191,16 @@
 </div>
 
 <div id="toast" hidden></div>
+<input id="file-relink" type="file" accept="image/*" hidden>
 
 <script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/ort.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/svg2pdf.js@2.2.1/dist/svg2pdf.umd.min.js"></script>
-<script src="js/cutout.js?v=20261212c"></script>
-<script src="js/ads-db.js?v=20261212c"></script>
-<script src="js/editor.js?v=20261212c"></script>
+<script src="https://cdn.jsdelivr.net/npm/fzstd@0.1.1/umd/index.js"></script>
+<script src="js/cutout.js?v=20261212d"></script>
+<script src="js/ads-db.js?v=20261212d"></script>
+<script src="js/ai-parser.js?v=20261212d"></script>
+<script src="js/editor.js?v=20261212d"></script>
 </body>
 </html>
