@@ -12,7 +12,8 @@
 
   var SVGNS = 'http://www.w3.org/2000/svg';
   var XLINK = 'http://www.w3.org/1999/xlink';
-  var MAX_IMAGE_DIM = 1600;
+  // 嵌入图降采样上限：1200 足够屏幕编辑，data URL 体积比 1600 小约四成
+  var MAX_IMAGE_DIM = 1200;
 
   /* ---------------- 基础工具 ---------------- */
   function fmt(x) {
@@ -353,9 +354,18 @@
       d[i * 4 + 3] = this.alphaData ? this.alphaData[i] : 255;
     }
     ctx.putImageData(img, 0, 0);
-    var href = this.alphaData
+    // 有 Alpha 平面不等于真透明：很多嵌入图 Alpha 全是 255，
+    // 之前一律 PNG 编码，体积是 JPEG 的好几倍（真实文件 21 张全中招）。
+    // 扫一遍 Alpha，全不透明就走 JPEG，只有真透明才 PNG。
+    var hasRealAlpha = false;
+    if (this.alphaData) {
+      for (var j = 0; j < n; j++) {
+        if (this.alphaData[j] < 250) { hasRealAlpha = true; break; }
+      }
+    }
+    var href = hasRealAlpha
       ? canvas.toDataURL('image/png')
-      : canvas.toDataURL('image/jpeg', 0.88);
+      : canvas.toDataURL('image/jpeg', 0.85);
     return { href: href, outW: outW, outH: outH };
   };
 
@@ -1398,7 +1408,9 @@
       'data-name': '背景', x: fmt(vb.x), y: fmt(vb.y),
       width: fmt(vb.w), height: fmt(vb.h), fill: '#ffffff'
     }));
-    layers.forEach(function (l) { tmp.appendChild(l); });
+    var frag = document.createDocumentFragment();
+    layers.forEach(function (l) { frag.appendChild(l); });
+    tmp.appendChild(frag);
     return tmp.innerHTML;
   }
   function layerBBox(layer) {
@@ -1447,7 +1459,9 @@
     });
     tmp.style.cssText = 'position:absolute;left:-99999px;top:0;visibility:hidden';
     tmp.appendChild(parser.defs.cloneNode(true));
-    layers.forEach(function (l) { tmp.appendChild(l); });
+    var frag2 = document.createDocumentFragment();
+    layers.forEach(function (l) { frag2.appendChild(l); });
+    tmp.appendChild(frag2);
     document.body.appendChild(tmp);
     var boxes = layers.map(layerBBox);
     tmp.remove();
@@ -1539,33 +1553,6 @@
       });
     }
     return result.filter(function (b) { return b.layers.length; });
-  }
-  function makeThumb(vb, html) {
-    return new Promise(function (resolve) {
-      try {
-        var svg = '<svg xmlns="' + SVGNS +
-          '" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="' +
-          vb.x + ' ' + vb.y + ' ' + vb.w + ' ' + vb.h +
-          '" width="' + vb.w + '" height="' + vb.h + '">' + html + '</svg>';
-        var url = URL.createObjectURL(
-          new Blob([svg], { type: 'image/svg+xml' }));
-        var img = new Image();
-        img.onload = function () {
-          var scale = Math.min(1, 200 / vb.w, 200 / vb.h);
-          var canvas = document.createElement('canvas');
-          canvas.width = Math.max(1, Math.round(vb.w * scale));
-          canvas.height = Math.max(1, Math.round(vb.h * scale));
-          var ctx = canvas.getContext('2d');
-          ctx.fillStyle = '#fff';
-          ctx.fillRect(0, 0, canvas.width, canvas.height);
-          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-          URL.revokeObjectURL(url);
-          resolve(canvas.toDataURL('image/jpeg', 0.85));
-        };
-        img.onerror = function () { URL.revokeObjectURL(url); resolve(null); };
-        img.src = url;
-      } catch (e) { resolve(null); }
-    });
   }
   function buildArtboards(parser, meta) {
     var bbox = meta.boundingBox;
@@ -1771,22 +1758,13 @@
       };
       console.info('[ai-parser] 私有数据解析完成', envelope,
         '程序字节', parser.totalFed, '计数', parser.counts);
-      var thumbChain = Promise.resolve();
-      if (artboards.length > 1) {
-        artboards.forEach(function (ab) {
-          thumbChain = thumbChain.then(function () {
-            return makeThumb(ab.vb, ab.html).then(function (t) {
-              ab.thumb = t;
-            });
-          });
-        });
-      }
-      return thumbChain.then(function () {
-        return {
-          envelope: envelope, meta: meta,
-          artboards: artboards, report: report
-        };
-      });
+      // 画板缩略图不在这里生成：序列化整板 SVG 再光栅化很慢，
+      // 之前多画板文件要等全部缩略图做完才打开。编辑器载入后
+      // 空闲时再补（refreshThumb），先让用户看到画布。
+      return {
+        envelope: envelope, meta: meta,
+        artboards: artboards, report: report
+      };
     });
   }
 

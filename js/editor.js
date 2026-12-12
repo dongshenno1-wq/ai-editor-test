@@ -19,6 +19,15 @@
      lastFont 记住上次选的字体，新增文字沿用；默认思源黑体。 */
   var lastFont = "'Noto Sans SC',sans-serif";
 
+  // 空闲时再做非关键活（缩略图、缓存写入）：先让画布画出来，别堵首帧
+  function scheduleIdle(fn) {
+    if (window.requestIdleCallback) {
+      requestIdleCallback(function () { fn(); }, { timeout: 1500 });
+    } else {
+      setTimeout(fn, 50);
+    }
+  }
+
   function toast(msg) {
     var t = $('#toast');
     t.textContent = msg;
@@ -405,11 +414,14 @@
       ({ g: '组', text: '文字', rect: '矩形', circle: '圆形', ellipse: '椭圆',
          path: '图形', image: '图片', line: '直线', polygon: '多边形' }[el.tagName] || el.tagName);
   }
+  var layersRenderSeq = 0;
   function renderLayers() {
+    var seq = ++layersRenderSeq;
     var ul = $('#layers');
     ul.innerHTML = '';
     // 列表从上到下 = 画布从上到下（DOM 里越靠后越在上层）
-    topLevelItems().slice().reverse().forEach(function (el) {
+    var items = topLevelItems().slice().reverse();
+    function buildLi(el) {
       var li = document.createElement('li');
       if (selected === el || (selected && el.contains(selected))) li.className = 'active';
       var hidden = el.style.display === 'none';
@@ -443,11 +455,22 @@
           select(el);
         }
       };
-      ul.appendChild(li);
-    });
+      return li;
+    }
+    // 一次拼好再挂 DOM，避免逐行 append 触发反复布局；
+    // 图层多（>100）时分片渲染，中间让出主线程先画画布
+    var i = 0;
+    function chunk() {
+      if (seq !== layersRenderSeq) return;   // 已有更新的一轮，旧的作废
+      var frag = document.createDocumentFragment();
+      var end = Math.min(items.length, i + 100);
+      for (; i < end; i++) frag.appendChild(buildLi(items[i]));
+      ul.appendChild(frag);
+      if (i < items.length) setTimeout(chunk, 0);
+    }
+    chunk();
   }
 
-  /* ---------- 属性面板 ---------- */
   function rgbToHex(v) {
     if (!v || v === 'none' || v === 'transparent') return '#000000';
     if (/^#[0-9a-f]{6}$/i.test(v)) return v;
@@ -963,6 +986,8 @@
      每个画板单独保存内容与撤销栈，切换回来编辑不丢失。 */
   var artboards = [];   // [{name, vb:{x,y,w,h}, html, thumb, undoStack, redoStack}]
   var currentAB = 0;
+  // 打开源文件时待写入转换缓存的键（见文件尾部缓存模块）；从缓存打开时为空
+  var pendingCacheSave = null;
 
   function captureCurrent() {
     var ab = artboards[currentAB];
@@ -994,6 +1019,33 @@
       ab.redoStack = [];
     });
     applyArtboard(0);
+    // 画板缩略图空闲时再生成（序列化整板+光栅化很慢，不能堵打开）
+    if (list.length > 1) {
+      scheduleIdle(function () {
+        list.forEach(function (ab) {
+          if (!ab.thumb && ab.kind !== 'raster') refreshThumb(ab);
+        });
+      });
+    }
+    // 转换结果写缓存：此刻 html 是刚转换完的原始内容（字符串不可变，
+    // 之后用户编辑不会污染缓存）；全参考图的失败结果不缓存
+    if (pendingCacheSave &&
+        list.some(function (ab) { return ab.kind !== 'raster'; })) {
+      var pc = pendingCacheSave;
+      pendingCacheSave = null;
+      var snapshotBoards = list.map(function (ab) {
+        return {
+          name: ab.name, vb: ab.vb, html: ab.html,
+          thumb: ab.thumb || null, kind: ab.kind || 'vector',
+          conversion: ab.conversion || null
+        };
+      });
+      scheduleIdle(function () {
+        cachePutConverted(pc.key, pc.label, snapshotBoards);
+      });
+    } else {
+      pendingCacheSave = null;
+    }
   }
   function switchArtboard(i) {
     if (i === currentAB || !artboards[i]) return;
@@ -1215,8 +1267,10 @@
         });
       }
 
-      defsNodes.forEach(function (d) { tmp.appendChild(d); });
-      layers.forEach(function (l) { tmp.appendChild(l); });
+      var frag = document.createDocumentFragment();
+      defsNodes.forEach(function (d) { frag.appendChild(d); });
+      layers.forEach(function (l) { frag.appendChild(l); });
+      tmp.appendChild(frag);
 
       // 整体范围（图层自身变换要算进去，getBBox 不含自身 transform）
       var union = null;
@@ -1269,24 +1323,7 @@
   }
 
   var PDF_WORKER = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
-  // 渲染一页小图作画板标签缩略图
-  function renderPageThumb(page, viewport) {
-    var scale = Math.min(1, 200 / viewport.width, 200 / viewport.height);
-    var vp = page.getViewport({ scale: scale });
-    var canvas = document.createElement('canvas');
-    canvas.width = Math.max(1, Math.ceil(vp.width));
-    canvas.height = Math.max(1, Math.ceil(vp.height));
-    var ctx = canvas.getContext('2d');
-    ctx.fillStyle = '#fff';
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
-    var task = page.render({ canvasContext: ctx, viewport: vp });
-    return withTimeout(task.promise, timeoutCfg().thumbMs, '生成缩略图')
-      .then(function () { return canvas.toDataURL('image/jpeg', 0.85); })
-      .catch(function () {
-        try { task.cancel(); } catch (e) { /* 已结束 */ }
-        return null;
-      });
-  }
+  // 画板标签缩略图统一由 refreshThumb 在载入后空闲时生成，不堵转换链
   // 转换失败原因分类（给用户看的中文短句 + 控制台诊断共用）
   function conversionReason(err, diag) {
     var msg = (err && err.message) || (diag && diag.message) || String(err || '');
@@ -1316,10 +1353,8 @@
   }
   // 工具栏下方诊断条：每个画板是矢量还是参考图、失败原因，
   // 方便 Allen 直接截图反馈（toast 一闪而过看不清）
-  function showConversionNotice(list, label, overrideText) {
-    var bar = $('#conversion-notice'), text = $('#conversion-notice-text');
-    if (!bar || !text) return;
-    var parts = list.map(function (ab) {
+  function conversionParts(list) {
+    return list.map(function (ab) {
       var c = ab.conversion || {};
       if (ab.kind === 'raster') {
         return ab.name + ' 参考图（' + reasonText(c.reason) + '）';
@@ -1332,8 +1367,12 @@
         ? '，' + c.attemptLabel : '';
       return ab.name + ' 矢量（' + (c.layerCount || '?') + '层' + via + '）';
     });
+  }
+  function showConversionNotice(list, label, overrideText) {
+    var bar = $('#conversion-notice'), text = $('#conversion-notice-text');
+    if (!bar || !text) return;
     text.textContent = overrideText ||
-      ('转换诊断「' + label + '」：' + parts.join('；'));
+      ('转换诊断「' + label + '」：' + conversionParts(list).join('；'));
     bar.hidden = false;
   }
   function hideConversionNotice() {
@@ -1375,8 +1414,16 @@
   // 打开序号：看门狗超时或用户又打开新文件后，旧流程的迟到结果一律作废，
   // 不许覆盖画布/按钮/提示
   var openSeq = 0;
+  var lastProgressAt = 0, lastProgressText = '';
   function setOpenProgress(token, text) {
-    if (token === openSeq) $('#btn-upload-source').textContent = text;
+    if (token !== openSeq || text === lastProgressText) return;
+    // 解析进度回调很密（每 256KB 一次），按钮文字最多 10 次/秒，
+    // 免得主线程忙着改 DOM 没空解析；阶段切换（非百分比）立即显示
+    var now = Date.now();
+    if (/%$/.test(text) && now - lastProgressAt < 100) return;
+    lastProgressAt = now;
+    lastProgressText = text;
+    $('#btn-upload-source').textContent = text;
   }
 
   // 转换单个画板/页：矢量多轮尝试，全部失败才退回参考图层（只影响这一板）
@@ -1671,13 +1718,8 @@
             return tryAttempts(i + 1, err);
           });
       }
-      return tryAttempts(0, null).then(function (ab) {
-        if (ab.kind !== 'vector') return ab;
-        return renderPageThumb(page, viewport).then(function (thumb) {
-          ab.thumb = thumb;
-          return ab;
-        });
-      });
+      // 缩略图不在转换链上等：载入后空闲时 refreshThumb 补
+      return tryAttempts(0, null);
     }).catch(function (err) {
       console.warn('[editor] 画板' + pageNum + ' 读取失败，给空白画板：',
         err && err.message);
@@ -1883,10 +1925,7 @@
           return a.kind === 'raster';
         });
         function finishList() {
-          loadArtboards(list);
-          list.forEach(function (ab) {
-            if (!ab.thumb && ab.kind === 'vector') refreshThumb(ab);
-          });
+          loadArtboards(list);   // 缩略图由 loadArtboards 空闲时补
           showConversionNotice(list, label);
           var msg;
           if (count > 1) {
@@ -1966,8 +2005,201 @@
     }
   }
 
-  // 打开一个源文件（工具栏上传与广告库卡片进入共用同一条路径）
+
+  /* ---------- 转换结果缓存（IndexedDB） ----------
+     转换/解析是打开广告最慢的一步（真实文件数秒、主线程全占），
+     而同一文件反复打开很常见（广告库点开、改完再开）。
+     第一次转换完把画板 SVG 存本机，之后同文件直接读缓存，
+     跳过 PDF 转换/私有数据解析。键 = 文件名+大小+修改时间+
+     头/中/尾采样哈希（防同名同大小不同内容）；缓存版本随
+     解析器/编辑器版本走，升级自动失效。最多留 6 个、约 60MB，
+     超了按最近最少使用淘汰；存储配额不够就放弃缓存，不报错。 */
+  var CACHE_DB = 'nearbear-editor-cache';
+  var CACHE_STORE = 'converted';
+  var CACHE_VERSION = '20261212j';
+  var CACHE_MAX_ENTRIES = 6;
+  var CACHE_MAX_CHARS = 60 * 1024 * 1024;
+  var cacheDbPromise = null;
+
+  function cacheOpenDb() {
+    if (cacheDbPromise) return cacheDbPromise;
+    var p = new Promise(function (resolve, reject) {
+      if (!window.indexedDB) { reject(new Error('no idb')); return; }
+      var req;
+      try { req = indexedDB.open(CACHE_DB, 1); }
+      catch (e) { reject(e); return; }
+      req.onupgradeneeded = function () {
+        var db = req.result;
+        if (!db.objectStoreNames.contains(CACHE_STORE)) {
+          db.createObjectStore(CACHE_STORE, { keyPath: 'key' });
+        }
+      };
+      req.onsuccess = function () {
+        var db = req.result;
+        db.onclose = function () {
+          if (cacheDbPromise === p) cacheDbPromise = null;
+        };
+        db.onversionchange = function () {
+          try { db.close(); } catch (e) { /* 已关忽略 */ }
+          if (cacheDbPromise === p) cacheDbPromise = null;
+        };
+        resolve(db);
+      };
+      req.onerror = function () { reject(req.error || new Error('idb open')); };
+      req.onblocked = function () { reject(new Error('idb blocked')); };
+    });
+    cacheDbPromise = p;
+    p.catch(function () { if (cacheDbPromise === p) cacheDbPromise = null; });
+    return p;
+  }
+  function cacheTx(mode, fn) {
+    function attempt() {
+      return cacheOpenDb().then(function (db) {
+        return new Promise(function (resolve, reject) {
+          var tx, req;
+          try {
+            tx = db.transaction(CACHE_STORE, mode);
+            req = fn(tx.objectStore(CACHE_STORE));
+          } catch (e) { reject(e); return; }
+          tx.oncomplete = function () {
+            resolve(req ? req.result : undefined);
+          };
+          tx.onerror = function () { reject(tx.error || new Error('tx')); };
+          tx.onabort = function () { reject(tx.error || new Error('abort')); };
+        });
+      });
+    }
+    // 缓存连接可能被浏览器无预警关掉：失败换新连接重试一次
+    return attempt().catch(function () {
+      cacheDbPromise = null;
+      return attempt();
+    });
+  }
+  function cacheKeyFor(file) {
+    // 采样哈希只读头/中/尾各 64KB，毫秒级，不拖打开
+    var SLICE = 65536;
+    var spots = [0,
+      Math.max(0, Math.floor(file.size / 2) - SLICE / 2),
+      Math.max(0, file.size - SLICE)];
+    var hash = 0x811c9dc5;
+    var chain = Promise.resolve();
+    spots.forEach(function (start) {
+      chain = chain.then(function () {
+        return file.slice(start, start + SLICE).arrayBuffer()
+          .then(function (buf) {
+            var bytes = new Uint8Array(buf);
+            for (var i = 0; i < bytes.length; i++) {
+              hash ^= bytes[i];
+              hash = Math.imul(hash, 0x01000193);
+            }
+          });
+      });
+    });
+    return chain.then(function () {
+      return CACHE_VERSION + '|' + file.name + '|' + file.size + '|' +
+        (file.lastModified || 0) + '|' + (hash >>> 0).toString(16);
+    }).catch(function () {
+      return CACHE_VERSION + '|' + file.name + '|' + file.size + '|' +
+        (file.lastModified || 0);
+    });
+  }
+  function cacheGetConverted(key) {
+    return cacheTx('readonly', function (s) { return s.get(key); })
+      .then(function (rec) {
+        if (!rec || !rec.artboards || !rec.artboards.length) return null;
+        rec.accessedAt = Date.now();   // LRU 记账，写失败无所谓
+        cacheTx('readwrite', function (s) { return s.put(rec); })
+          .catch(function () { /* 忽略 */ });
+        return rec;
+      })
+      .catch(function () { return null; });
+  }
+  function cachePutConverted(key, label, boards) {
+    var size = 0;
+    boards.forEach(function (ab) {
+      size += (ab.html ? ab.html.length : 0) +
+        (ab.thumb ? ab.thumb.length : 0);
+    });
+    if (size > CACHE_MAX_CHARS) return;   // 单个就超上限，不缓存
+    var rec = {
+      key: key, label: label, size: size,
+      savedAt: Date.now(), accessedAt: Date.now(),
+      artboards: boards
+    };
+    function putWithEvict(evictHalf) {
+      return cacheTx('readonly', function (s) { return s.getAll(); })
+        .then(function (all) {
+          all = (all || []).filter(function (r) { return r.key !== key; });
+          all.sort(function (a, b) {
+            return (a.accessedAt || 0) - (b.accessedAt || 0);
+          });
+          var total = size;
+          all.forEach(function (r) { total += r.size || 0; });
+          var evict = [];
+          while (all.length &&
+                 (all.length + 1 > CACHE_MAX_ENTRIES ||
+                  total > CACHE_MAX_CHARS ||
+                  (evictHalf && evict.length < Math.ceil(all.length / 2)))) {
+            var old = all.shift();
+            evict.push(old.key);
+            total -= old.size || 0;
+          }
+          var chain = Promise.resolve();
+          evict.forEach(function (k) {
+            chain = chain.then(function () {
+              return cacheTx('readwrite', function (s) {
+                return s.delete(k);
+              });
+            });
+          });
+          return chain.then(function () {
+            return cacheTx('readwrite', function (s) { return s.put(rec); });
+          });
+        });
+    }
+    putWithEvict(false).catch(function () {
+      // 多半是存储配额不够：淘汰一半旧缓存再试一次，还不行就放弃
+      return putWithEvict(true).catch(function () { /* 不缓存了 */ });
+    });
+  }
+
+  // 打开源文件入口：先查转换缓存，命中直接载入（诊断条注明），
+  // 没命中走正常转换并把结果存缓存
   function openSourceFile(file, displayName) {
+    var ext = (file.name.split('.').pop() || '').toLowerCase();
+    if (ext !== 'ai' && ext !== 'pdf' && ext !== 'svg') {
+      return openSourceFileUncached(file, displayName);
+    }
+    var label = displayName || file.name;
+    var btn = $('#btn-upload-source');
+    var mySeq = ++openSeq;
+    setBusy(btn, true, '⏳ 读取文件…');
+    return cacheKeyFor(file).then(function (key) {
+      if (openSeq !== mySeq) return null;   // 用户已打开别的文件
+      return cacheGetConverted(key).then(function (rec) {
+        if (openSeq !== mySeq) return;
+        if (!rec) {
+          pendingCacheSave = { key: key, label: label };
+          return openSourceFileUncached(file, displayName);
+        }
+        openSeq++;
+        hideConversionNotice();
+        loadArtboards(rec.artboards);
+        showConversionNotice(rec.artboards, label,
+          '转换诊断「' + label + '」：已从缓存打开（跳过转换）；' +
+          conversionParts(rec.artboards).join('；'));
+        toast('已打开源文件「' + label + '」（已从缓存打开）');
+      });
+    }).catch(function () {
+      // 缓存层任何异常都不能挡打开：落回正常转换
+      if (openSeq === mySeq) {
+        return openSourceFileUncached(file, displayName);
+      }
+    }).then(function () { setBusy(btn, false); });
+  }
+
+  // 打开一个源文件（工具栏上传与广告库卡片进入共用同一条路径）
+  function openSourceFileUncached(file, displayName) {
     var ext = (file.name.split('.').pop() || '').toLowerCase();
     var label = displayName || file.name;
     var btn = $('#btn-upload-source');
@@ -2250,8 +2482,12 @@
     var tryOpenAd = function (isRetry) {
       return NearBearAdsDB.getAd(adId).then(function (ad) {
         if (!ad || !ad.blob) throw new Error('not-found');
-        var file = new File([ad.blob], ad.fileName,
-          { type: ad.blob.type || 'application/octet-stream' });
+        // lastModified 用广告创建时间，转换缓存键才稳定（否则每次进编辑页
+        // 都是新时间、缓存永远命不中）
+        var file = new File([ad.blob], ad.fileName, {
+          type: ad.blob.type || 'application/octet-stream',
+          lastModified: ad.createdAt || 0
+        });
         openSourceFile(file, ad.name);
       }).catch(function () {
         if (!isRetry) {
