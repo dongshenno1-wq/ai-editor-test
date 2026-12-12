@@ -33,7 +33,7 @@
 
 - 抠图代码 `js/cutout.js` 是我们自己写的，**没有使用 rembg 等抠图库**。
 - 推理引擎用 onnxruntime-web（MIT 协议），CDN 加载。
-- 模型权重用 U-2-Net 小模型 `models/u2netp.b64.txt`（约 4.7MB，
+- 模型权重用 U-2-Net 小模型 `models/u2netp.b64.part*.txt`（约 4.7MB，
   Apache-2.0 协议，可商用），随本站一起部署，浏览器直接加载。
 - 避开的风险：rembg 现在的默认模型 bria-rmbg 是非商用协议且吃内存，
   浏览器端 @imgly/background-removal 是 AGPL 协议——两者都没有用。
@@ -60,7 +60,7 @@
 ## 协议说明
 
 - 本站代码（HTML/CSS/JS 与示例素材）：自有代码，自由使用。
-- U-2-Net 模型权重（`models/u2netp.b64.txt`）：Apache-2.0。
+- U-2-Net 模型权重（`models/u2netp.b64.part*.txt`）：Apache-2.0。
 - onnxruntime-web：MIT，经 CDN 加载。
 - Noto Sans SC / Noto Sans Thai 字体：SIL OFL 1.1，
   经 Google Fonts 加载。导出 PNG 时浏览器出于安全限制不会把
