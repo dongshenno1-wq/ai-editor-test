@@ -3,139 +3,99 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>广告编辑器 · 测试版</title>
+<title>设计文件库 · 尼贝熊</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;700;900&family=Noto+Sans+Thai:wght@400;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="css/editor.css">
+<link rel="stylesheet" href="css/site.css">
 </head>
 <body>
-<header id="toolbar">
-  <div class="brand">✏️ 广告编辑器 <span class="tag">测试版</span></div>
-  <div class="group">
-    <button id="btn-open" type="button">📂 打开 SVG</button>
-    <input id="file-open" type="file" accept=".svg,image/svg+xml" hidden>
-    <button id="btn-cutout-upload" type="button">✂️ 上传图片并抠图</button>
-    <input id="file-cutout" type="file" accept="image/*" hidden>
-  </div>
-  <div class="group">
-    <button id="btn-text" type="button">T 文字</button>
-    <button type="button" data-shape="rect">▭ 矩形</button>
-    <button type="button" data-shape="circle">● 圆形</button>
-    <button type="button" data-shape="ellipse">⬭ 椭圆</button>
-    <button type="button" data-shape="triangle">▲ 三角形</button>
-    <button type="button" data-shape="heart">♥ 爱心</button>
-    <button type="button" data-shape="line">╱ 直线</button>
-  </div>
-  <div class="group">
-    <button id="btn-undo" type="button" title="撤销 Ctrl+Z">↩ 撤销</button>
-    <button id="btn-redo" type="button" title="重做 Ctrl+Shift+Z">↪ 重做</button>
-  </div>
-  <div class="group">
-    <button id="btn-zoom-out" type="button">－</button>
-    <span id="zoom-label">100%</span>
-    <button id="btn-zoom-in" type="button">＋</button>
-    <button id="btn-fit" type="button">适应屏幕</button>
-  </div>
-  <div class="group right">
-    <button id="btn-export-svg" type="button">⬇ 下载 SVG</button>
-    <button id="btn-export-png" type="button" class="pri">⬇ 下载 PNG</button>
-  </div>
+<header id="topbar">
+  <div class="brand">📁 设计文件库 · 尼贝熊 <span class="tag">整站预览 · 测试版</span></div>
+  <nav class="tabs">
+    <button type="button" data-region="th">🇹🇭 泰国</button>
+    <button type="button" data-region="my">🇲🇾 马来</button>
+  </nav>
+  <div class="spacer"></div>
+  <button id="logout" type="button">退出</button>
 </header>
 
 <div id="layout">
-  <aside id="layers-panel">
-    <h3>图层</h3>
-    <ul id="layers"></ul>
-    <p class="hint">👁 显示/隐藏 · 🔒 锁定<br>↑↓ 调整上下顺序<br>刀模线图层已锁定，仅作参考</p>
+  <aside id="sidebar">
+    <div class="sh">文件夹 <button id="add-folder" type="button">＋ 新建</button></div>
+    <ul id="folder-list"></ul>
+    <p class="hint" style="padding:0 6px">「素材库」是新增窗口：商标和常用图形放这里，编辑页的图形库直接取用。</p>
   </aside>
 
-  <main id="stage">
-    <div id="viewport">
-      <!-- 示例广告：价格牌样式，600×900 -->
-      <svg id="artboard" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 900" width="600" height="900">
-        <defs>
-          <linearGradient id="bg-grad" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0" stop-color="#fff7ed"/>
-            <stop offset="1" stop-color="#ffe4e6"/>
-          </linearGradient>
-        </defs>
-        <g data-name="背景">
-          <rect x="0" y="0" width="600" height="900" fill="url(#bg-grad)"/>
-          <rect x="0" y="0" width="600" height="150" fill="#b91c1c"/>
-        </g>
-        <g data-name="图形">
-          <circle cx="520" cy="230" r="90" fill="#fecdd3" opacity="0.7"/>
-          <circle cx="70" cy="760" r="110" fill="#fed7aa" opacity="0.7"/>
-          <path d="M470 560 l14 34 37 3 -28 24 9 36 -32 -20 -32 20 9 -36 -28 -24 37 -3 Z" fill="#f5b301"/>
-          <rect x="90" y="600" width="420" height="86" rx="43" fill="#d90429"/>
-        </g>
-        <g data-name="文字">
-          <text x="300" y="98" text-anchor="middle" font-family="'Noto Sans SC',sans-serif" font-size="54" font-weight="900" fill="#ffffff">圣诞特价</text>
-          <text x="300" y="300" text-anchor="middle" font-family="'Noto Sans SC',sans-serif" font-size="64" font-weight="900" fill="#7f1d1d">圣诞小熊毛衣</text>
-          <text x="300" y="368" text-anchor="middle" font-family="'Noto Sans SC',sans-serif" font-size="30" fill="#9a3412">柔软保暖 · 多色可选</text>
-          <text x="300" y="520" text-anchor="middle" font-family="'Noto Sans SC',sans-serif" font-size="96" font-weight="900" fill="#d90429">RM39.90</text>
-          <text x="300" y="660" text-anchor="middle" font-family="'Noto Sans SC',sans-serif" font-size="40" font-weight="700" fill="#ffffff">活动至 12月31日</text>
-        </g>
-        <g data-name="商标">
-          <circle cx="222" cy="772" r="13" fill="#8a5a33"/>
-          <circle cx="258" cy="772" r="13" fill="#8a5a33"/>
-          <circle cx="240" cy="796" r="28" fill="#a9713f"/>
-          <ellipse cx="240" cy="806" rx="14" ry="10" fill="#e8cda6"/>
-          <circle cx="230" cy="790" r="3.6" fill="#2b1c10"/>
-          <circle cx="250" cy="790" r="3.6" fill="#2b1c10"/>
-          <text x="282" y="800" font-family="'Noto Sans SC',sans-serif" font-size="34" font-weight="700" fill="#5b3a1e">NearBear</text>
-          <text x="284" y="832" font-family="'Noto Sans SC',sans-serif" font-size="22" fill="#8a5a33">尼贝熊</text>
-        </g>
-        <g data-name="刀模线" data-locked="1">
-          <rect x="18" y="18" width="564" height="864" fill="none" stroke="#06b6d4" stroke-width="2" stroke-dasharray="10 7"/>
-        </g>
-      </svg>
-    </div>
-    <div id="stage-hint">滚轮缩放 · 拖动空白处平移 · 双击文字改字 · Delete 删除 · Ctrl+D 复制</div>
-  </main>
-
-  <aside id="side-panel">
-    <section id="props-panel">
-      <h3>属性</h3>
-      <div id="props-empty" class="hint">选中画布上的元素后，在这里改颜色、字号等。</div>
-      <div id="props" hidden>
-        <div class="row"><label>名称</label><span id="prop-name"></span></div>
-        <div class="row" id="row-text" hidden><label>文字</label><input id="prop-text" type="text"></div>
-        <div class="row" id="row-font" hidden><label>字体</label>
-          <select id="prop-font">
-            <option value="'Noto Sans SC',sans-serif">Noto Sans SC（中文）</option>
-            <option value="'Noto Sans Thai',sans-serif">Noto Sans Thai（泰文）</option>
-          </select>
-        </div>
-        <div class="row" id="row-fontsize" hidden><label>字号</label><input id="prop-fontsize" type="number" min="6" max="400" step="1"></div>
-        <div class="row" id="row-bold" hidden><label>加粗</label><input id="prop-bold" type="checkbox"></div>
-        <div class="row"><label>填充</label><input id="prop-fill" type="color"><button id="prop-fill-none" type="button" class="mini">无</button></div>
-        <div class="row"><label>描边</label><input id="prop-stroke" type="color"><button id="prop-stroke-none" type="button" class="mini">无</button></div>
-        <div class="row"><label>描边宽</label><input id="prop-stroke-width" type="number" min="0" max="60" step="0.5"></div>
-        <div class="row"><label>不透明</label><input id="prop-opacity" type="range" min="0.05" max="1" step="0.05"></div>
-        <div class="row btns">
-          <button id="prop-duplicate" type="button">复制</button>
-          <button id="prop-delete" type="button" class="danger">删除</button>
-          <button id="prop-cutout" type="button" hidden>✂️ 抠图</button>
-        </div>
+  <main>
+    <!-- 广告库视图 -->
+    <section id="ads-view">
+      <div class="bar">
+        <h2 id="ads-title">全部广告</h2>
+        <input id="q" type="search" placeholder="🔍 在本区搜索名称、备注、标签">
+        <select id="kind">
+          <option value="all">全部</option>
+          <option value="ads">只看广告</option>
+          <option value="loose">只看未配对文件</option>
+        </select>
+        <select id="sort">
+          <option value="date-desc">最新上传</option>
+          <option value="date-asc">最早上传</option>
+          <option value="name-asc">名称 A→Z</option>
+          <option value="name-desc">名称 Z→A</option>
+        </select>
+        <button id="gen-btn" type="button" class="pri">✨ 做广告</button>
+        <button id="upload-ad-btn" type="button" class="pri">⬆ 上传广告</button>
+        <button id="upload-file-btn" type="button">上传文件</button>
       </div>
+      <div id="ad-grid"></div>
+      <div id="empty" hidden>这里还没有内容<br><small>换个文件夹或搜索词试试。</small></div>
     </section>
 
-    <section id="library-panel">
-      <h3>图形库</h3>
-      <div id="library-grid"></div>
-      <button id="btn-asset-upload" type="button">⬆ 上传素材</button>
-      <input id="file-asset" type="file" accept="image/*,.svg" multiple hidden>
-      <p class="hint">点击素材插入画布。上传的素材保存在本机浏览器（localStorage），正式版将对应广告库的素材库窗口。</p>
+    <!-- 素材库视图 -->
+    <section id="assets-view" hidden>
+      <div class="bar">
+        <h2>🧩 素材库</h2>
+        <div class="chips" id="asset-chips">
+          <button type="button" data-cat="全部" class="active">全部</button>
+          <button type="button" data-cat="商标">商标</button>
+          <button type="button" data-cat="常用图形">常用图形</button>
+          <button type="button" data-cat="其他">其他</button>
+        </div>
+        <div class="spacer" style="flex:1"></div>
+        <label class="hint">上传到
+          <select id="asset-upload-cat">
+            <option value="商标">商标</option>
+            <option value="常用图形">常用图形</option>
+            <option value="其他" selected>其他</option>
+          </select>
+        </label>
+        <button id="asset-upload-btn" type="button" class="pri">⬆ 上传素材</button>
+        <input id="asset-file" type="file" accept="image/*,.svg" multiple hidden>
+      </div>
+      <p class="hint" style="margin-top:-6px">商标、常用图形放这里，以后网上找到的素材也往这里传。编辑页右侧「图形库」读的就是这份素材，点一下就能插入广告。测试版素材保存在本机浏览器，正式版存服务器共享。</p>
+      <div id="asset-grid"></div>
+      <div id="asset-empty" hidden>这个分类还没有素材，点「上传素材」添加。</div>
     </section>
-  </aside>
+  </main>
+</div>
+
+<!-- 查看广告弹窗 -->
+<div id="viewer" hidden>
+  <div class="box">
+    <div class="preview" id="viewer-preview"></div>
+    <h3 id="viewer-name"></h3>
+    <div class="hint" id="viewer-sub"></div>
+    <div class="row">
+      <button type="button" id="viewer-edit" class="pri">✏️ 编辑源文件</button>
+      <button type="button" id="viewer-download">⬇ 下载源文件</button>
+      <button type="button" id="viewer-close">关闭</button>
+    </div>
+  </div>
 </div>
 
 <div id="toast" hidden></div>
 
-<script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/ort.min.js"></script>
-<script src="js/cutout.js"></script>
-<script src="js/editor.js"></script>
+<script src="js/site.js"></script>
 </body>
 </html>

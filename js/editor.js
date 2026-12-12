@@ -607,26 +607,105 @@
       el.setAttribute('stroke', '#111827'); el.setAttribute('stroke-width', 6);
       el.setAttribute('stroke-linecap', 'round');
       return el;
+    }],
+    star: ['星形', function (c) {
+      var el = document.createElementNS(SVGNS, 'path');
+      var pts = [];
+      for (var i = 0; i < 10; i++) {
+        var r = i % 2 ? 42 : 100;
+        var a = -Math.PI / 2 + i * Math.PI / 5;
+        pts.push((i ? 'L' : 'M') + (c.x + r * Math.cos(a)).toFixed(1) +
+                 ' ' + (c.y + r * Math.sin(a)).toFixed(1));
+      }
+      el.setAttribute('d', pts.join(' ') + ' Z');
+      el.setAttribute('fill', '#f5b301');
+      return el;
+    }],
+    arrow: ['箭头', function (c) {
+      var el = document.createElementNS(SVGNS, 'path');
+      el.setAttribute('d',
+        'M' + (c.x - 120) + ' ' + (c.y - 28) +
+        ' L' + (c.x + 30) + ' ' + (c.y - 28) +
+        ' L' + (c.x + 30) + ' ' + (c.y - 75) +
+        ' L' + (c.x + 125) + ' ' + c.y +
+        ' L' + (c.x + 30) + ' ' + (c.y + 75) +
+        ' L' + (c.x + 30) + ' ' + (c.y + 28) +
+        ' L' + (c.x - 120) + ' ' + (c.y + 28) + ' Z');
+      el.setAttribute('fill', '#0284c7');
+      return el;
     }]
   };
-  document.querySelectorAll('[data-shape]').forEach(function (btn) {
-    btn.onclick = function () {
-      var def = SHAPES[btn.dataset.shape];
+
+  /* 基础图形滚轮表：一个按钮，点开后图形围成一圈 */
+  var WHEEL_ITEMS = [
+    ['rect', '▭'], ['circle', '●'], ['ellipse', '⬭'], ['triangle', '▲'],
+    ['heart', '♥'], ['star', '★'], ['arrow', '➜'], ['line', '╱']
+  ];
+  var wheel = $('#shape-wheel'), wheelDisc = $('#shape-wheel-disc');
+  WHEEL_ITEMS.forEach(function (item, i) {
+    var def = SHAPES[item[0]];
+    var btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'wheel-item';
+    var ang = -Math.PI / 2 + i * Math.PI * 2 / WHEEL_ITEMS.length;
+    var radius = 128;
+    btn.style.transform = 'translate(' + Math.round(radius * Math.cos(ang)) +
+      'px,' + Math.round(radius * Math.sin(ang)) + 'px)';
+    btn.innerHTML = '<span class="wic"></span><span class="wlb"></span>';
+    btn.querySelector('.wic').textContent = item[1];
+    btn.querySelector('.wlb').textContent = def[0];
+    btn.onclick = function (e) {
+      e.stopPropagation();
+      closeWheel();
       insertElement(def[1](center()), def[0]);
     };
+    wheelDisc.appendChild(btn);
+  });
+  function openWheel() {
+    var r = $('#btn-shapes').getBoundingClientRect();
+    var cx = Math.max(180, Math.min(window.innerWidth - 180, r.left + r.width / 2));
+    var cy = Math.max(190, Math.min(window.innerHeight - 190, r.top + r.height / 2));
+    wheelDisc.style.left = cx + 'px';
+    wheelDisc.style.top = cy + 'px';
+    wheel.hidden = false;
+  }
+  function closeWheel() { wheel.hidden = true; }
+  $('#btn-shapes').onclick = function () {
+    if (wheel.hidden) openWheel(); else closeWheel();
+  };
+  wheel.addEventListener('click', function (e) {
+    if (e.target === wheel) closeWheel();
   });
 
   /* ---------- 图形库 ---------- */
   var BUILTIN_ASSETS = [
-    { name: 'NearBear 商标', url: 'assets/nearbear-logo.svg' },
-    { name: '星形徽章', url: 'assets/star-badge.svg' },
-    { name: '爱心', url: 'assets/heart.svg' },
-    { name: 'SALE 爆炸贴', url: 'assets/sale-burst.svg' }
+    { name: 'NearBear 商标', category: '商标', url: 'assets/nearbear-logo.svg' },
+    { name: '星形徽章', category: '常用图形', url: 'assets/star-badge.svg' },
+    { name: '爱心', category: '常用图形', url: 'assets/heart.svg' },
+    { name: 'SALE 爆炸贴', category: '常用图形', url: 'assets/sale-burst.svg' }
   ];
-  var LS_KEY = 'ai-editor-assets';
+  // 与广告库「素材库」共用同一份素材（正式版存服务器）
+  var LS_KEY = 'nearbear-assets-v1';
   function uploadedAssets() {
-    try { return JSON.parse(localStorage.getItem(LS_KEY) || '[]'); }
-    catch (e) { return []; }
+    var list = [];
+    try { list = JSON.parse(localStorage.getItem(LS_KEY) || '[]'); }
+    catch (e) { list = []; }
+    // 迁移旧版图形库数据（ai-editor-assets，字段 dataURL）
+    try {
+      var old = JSON.parse(localStorage.getItem('ai-editor-assets') || '[]');
+      if (old.length) {
+        old.forEach(function (a) {
+          list.push({ id: 'old-' + Math.random().toString(36).slice(2, 9),
+                      name: a.name, category: '其他', dataUrl: a.dataURL });
+        });
+        localStorage.setItem(LS_KEY, JSON.stringify(list));
+        localStorage.removeItem('ai-editor-assets');
+      }
+    } catch (e) { /* 旧数据读不出来就跳过 */ }
+    return list;
+  }
+  function saveAssets(list) {
+    localStorage.setItem(LS_KEY, JSON.stringify(list));
   }
   function renderLibrary() {
     var grid = $('#library-grid');
@@ -638,21 +717,19 @@
           .catch(function () { toast('素材加载失败（本地 file:// 打开时浏览器会拦截，请用 http 预览）'); });
       }));
     });
-    uploadedAssets().forEach(function (a, i) {
-      var tile = assetTile(a.name, a.dataURL, function () {
-        if (/^data:image\/svg/.test(a.dataURL)) {
-          var svg = decodeURIComponent(a.dataURL.split(',').slice(1).join(','));
+    uploadedAssets().forEach(function (a) {
+      var tile = assetTile(a.name, a.dataUrl, function () {
+        if (/^data:image\/svg/.test(a.dataUrl)) {
+          var svg = decodeURIComponent(a.dataUrl.split(',').slice(1).join(','));
           insertSvgAsset(svg, a.name);
         } else {
-          insertRasterAsset(a.dataURL, a.name);
+          insertRasterAsset(a.dataUrl, a.name);
         }
       });
       tile.title = '点击插入；右键删除该素材';
       tile.oncontextmenu = function (e) {
         e.preventDefault();
-        var list = uploadedAssets();
-        list.splice(i, 1);
-        localStorage.setItem(LS_KEY, JSON.stringify(list));
+        saveAssets(uploadedAssets().filter(function (x) { return x.id !== a.id; }));
         renderLibrary();
         toast('已删除素材「' + a.name + '」');
       };
@@ -715,12 +792,17 @@
     files.forEach(function (file) {
       var reader = new FileReader();
       reader.onload = function () {
-        list.push({ name: file.name.replace(/\.[^.]+$/, ''), dataURL: reader.result });
+        list.push({
+          id: 'a-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7),
+          name: file.name.replace(/\.[^.]+$/, ''),
+          category: '其他',
+          dataUrl: reader.result
+        });
         if (--pending === 0) {
           try {
-            localStorage.setItem(LS_KEY, JSON.stringify(list));
+            saveAssets(list);
             renderLibrary();
-            toast('素材已加入图形库');
+            toast('素材已加入图形库（广告库素材库里也能看到）');
           } catch (e) {
             toast('素材太大，本机存储放不下（测试版用 localStorage，正式版存服务器）');
           }
@@ -765,46 +847,122 @@
     }).then(function () { setBusy(btn, false); });
   };
 
-  /* ---------- 打开 SVG ---------- */
-  $('#btn-open').onclick = function () { $('#file-open').click(); };
-  $('#file-open').addEventListener('change', function () {
+  /* ---------- 上传源文件（SVG / AI / PDF） ---------- */
+  // 把一段 SVG 文本载入画布成为可编辑内容；wrapName 不为空时整组包成一个图层
+  function loadSvgText(text, wrapName) {
+    var doc = new DOMParser().parseFromString(text, 'image/svg+xml');
+    var src = doc.querySelector('svg');
+    if (!src || doc.querySelector('parsererror')) return false;
+    // 清理脚本与事件属性，避免导入文件带入可执行内容
+    src.querySelectorAll('script').forEach(function (n) { n.remove(); });
+    src.querySelectorAll('*').forEach(function (n) {
+      Array.prototype.slice.call(n.attributes).forEach(function (attr) {
+        if (/^on/i.test(attr.name)) n.removeAttribute(attr.name);
+      });
+    });
+    var vb = src.getAttribute('viewBox');
+    if (!vb) {
+      var w = parseFloat(src.getAttribute('width')) || 600;
+      var h = parseFloat(src.getAttribute('height')) || 900;
+      vb = '0 0 ' + w + ' ' + h;
+    }
+    artboard.setAttribute('viewBox', vb);
+    var parts = vb.split(/[\s,]+/).map(Number);
+    artboard.setAttribute('width', parts[2]);
+    artboard.setAttribute('height', parts[3]);
+    if (wrapName) {
+      artboard.innerHTML = '';
+      var g = document.createElementNS(SVGNS, 'g');
+      g.dataset.name = wrapName;
+      g.innerHTML = src.innerHTML;
+      artboard.appendChild(g);
+    } else {
+      artboard.innerHTML = src.innerHTML;
+    }
+    overlay = document.createElementNS(SVGNS, 'g');
+    overlay.id = '__overlay';
+    artboard.appendChild(overlay);
+    selected = null;
+    undoStack = []; redoStack = [];
+    pushUndo();
+    fitView(); renderLayers(); syncProps();
+    return true;
+  }
+
+  var PDF_WORKER = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+  // AI 是 PDF 兼容格式：用 PDF.js 把第一页转成 SVG 载入编辑；
+  // 转不了就渲染成高清图作锁定参考图层（测试版做法，正式版由服务器转换）
+  function openPdfSource(file) {
+    if (!window.pdfjsLib) {
+      return Promise.reject(new Error('PDF 转换组件没加载出来，请检查网络后重试'));
+    }
+    pdfjsLib.GlobalWorkerOptions.workerSrc = PDF_WORKER;
+    return file.arrayBuffer().then(function (buf) {
+      return pdfjsLib.getDocument({ data: buf }).promise;
+    }).then(function (pdf) {
+      return pdf.getPage(1).then(function (page) {
+        var viewport = page.getViewport({ scale: 1 });
+        var pageNote = pdf.numPages > 1
+          ? '（共 ' + pdf.numPages + ' 个画板/页，测试版先打开第 1 个）' : '';
+        function fallbackImage() {
+          var scale = 3;
+          var vp = page.getViewport({ scale: scale });
+          var canvas = document.createElement('canvas');
+          canvas.width = Math.ceil(vp.width);
+          canvas.height = Math.ceil(vp.height);
+          return page.render({
+            canvasContext: canvas.getContext('2d'), viewport: vp
+          }).promise.then(function () {
+            var w = Math.round(viewport.width), h = Math.round(viewport.height);
+            var svg = '<svg xmlns="' + SVGNS + '" viewBox="0 0 ' + w + ' ' + h + '">' +
+              '<g data-name="参考图层" data-locked="1">' +
+              '<image href="' + canvas.toDataURL('image/png') +
+              '" x="0" y="0" width="' + w + '" height="' + h + '"/></g></svg>';
+            if (!loadSvgText(svg)) throw new Error('源文件打开失败');
+            toast('测试版转换未成功，已把「' + file.name +
+              '」作为参考图层打开（锁定），可在上面加文字/图形' + pageNote);
+          });
+        }
+        if (!pdfjsLib.SVGGraphics) return fallbackImage();
+        return page.getOperatorList().then(function (opList) {
+          var gfx = new pdfjsLib.SVGGraphics(page.commonObjs, page.objs);
+          try { gfx.embedFonts = true; } catch (e) { /* 旧版本无此选项 */ }
+          return gfx.getSVG(opList, viewport);
+        }).then(function (svgEl) {
+          var text = new XMLSerializer().serializeToString(svgEl);
+          if (!loadSvgText(text, '源文件')) throw new Error('转换结果读不出来');
+          toast('已打开源文件「' + file.name + '」，可直接编辑' + pageNote);
+        }).catch(function () {
+          return fallbackImage();
+        });
+      });
+    }).catch(function (err) {
+      if (err && /参考图层|打开失败/.test(err.message)) throw err;
+      throw new Error('这个源文件读不出来（可能不是 PDF 兼容版 AI），' +
+        '测试版无法打开，正式版由服务器转换');
+    });
+  }
+
+  $('#btn-upload-source').onclick = function () { $('#file-source').click(); };
+  $('#file-source').addEventListener('change', function () {
     var file = this.files[0];
     this.value = '';
     if (!file) return;
-    file.text().then(function (text) {
-      var doc = new DOMParser().parseFromString(text, 'image/svg+xml');
-      var src = doc.querySelector('svg');
-      if (!src || doc.querySelector('parsererror')) {
-        toast('这个 SVG 文件读不出来');
-        return;
-      }
-      // 清理脚本与事件属性，避免导入文件带入可执行内容
-      src.querySelectorAll('script').forEach(function (n) { n.remove(); });
-      src.querySelectorAll('*').forEach(function (n) {
-        Array.prototype.slice.call(n.attributes).forEach(function (attr) {
-          if (/^on/i.test(attr.name)) n.removeAttribute(attr.name);
-        });
+    var ext = (file.name.split('.').pop() || '').toLowerCase();
+    var btn = $('#btn-upload-source');
+    if (ext === 'svg') {
+      file.text().then(function (text) {
+        if (loadSvgText(text)) toast('已打开源文件「' + file.name + '」');
+        else toast('这个 SVG 源文件读不出来');
       });
-      var vb = src.getAttribute('viewBox');
-      if (!vb) {
-        var w = parseFloat(src.getAttribute('width')) || 600;
-        var h = parseFloat(src.getAttribute('height')) || 900;
-        vb = '0 0 ' + w + ' ' + h;
-      }
-      artboard.setAttribute('viewBox', vb);
-      var parts = vb.split(/[\s,]+/).map(Number);
-      artboard.setAttribute('width', parts[2]);
-      artboard.setAttribute('height', parts[3]);
-      artboard.innerHTML = src.innerHTML;
-      overlay = document.createElementNS(SVGNS, 'g');
-      overlay.id = '__overlay';
-      artboard.appendChild(overlay);
-      selected = null;
-      undoStack = []; redoStack = [];
-      pushUndo();
-      fitView(); renderLayers(); syncProps();
-      toast('已打开「' + file.name + '」');
-    });
+    } else if (ext === 'ai' || ext === 'pdf') {
+      setBusy(btn, true, '⏳ 正在打开源文件…');
+      openPdfSource(file).catch(function (err) {
+        toast(err.message);
+      }).then(function () { setBusy(btn, false); });
+    } else {
+      toast('只支持 .ai / .pdf / .svg 源文件');
+    }
   });
 
   /* ---------- 导出 ---------- */
@@ -845,6 +1003,52 @@
     img.src = url;
   };
 
+  /* 保存源文件：把画布渲染成 PDF，存为 PDF 兼容版 .ai（Illustrator 可打开）。
+     画板单位按 mm 计。测试版在浏览器生成，正式版由服务器生成并存回广告库。 */
+  $('#btn-save-ai').onclick = function () {
+    var btn = this;
+    setBusy(btn, true, '⏳ 正在保存源文件…');
+    var vb = viewBox();
+    var clone = artboard.cloneNode(true);
+    var ov = clone.querySelector('#__overlay');
+    if (ov) ov.remove();
+    clone.removeAttribute('id');
+    clone.setAttribute('xmlns', SVGNS);
+    clone.setAttribute('width', vb.w);
+    clone.setAttribute('height', vb.h);
+    // svg2pdf 需要元素在文档里才能算样式，先离屏挂载
+    clone.style.position = 'absolute';
+    clone.style.left = '-99999px';
+    clone.style.top = '0';
+    document.body.appendChild(clone);
+    function done() { clone.remove(); setBusy(btn, false); }
+    Promise.resolve().then(function () {
+      if (!window.jspdf || !window.jspdf.jsPDF) {
+        throw new Error('保存组件没加载出来');
+      }
+      var doc = new window.jspdf.jsPDF({
+        unit: 'mm',
+        format: [vb.w, vb.h],
+        orientation: vb.w > vb.h ? 'landscape' : 'portrait',
+        compress: true
+      });
+      var opts = { x: 0, y: 0, width: vb.w, height: vb.h };
+      if (typeof doc.svg === 'function') return doc.svg(clone, opts).then(function () { return doc; });
+      if (window.svg2pdf && typeof window.svg2pdf.svg2pdf === 'function') {
+        return window.svg2pdf.svg2pdf(clone, doc, opts).then(function () { return doc; });
+      }
+      throw new Error('保存组件不可用');
+    }).then(function (doc) {
+      download(doc.output('blob'), '广告源文件.ai');
+      toast('源文件已保存：广告源文件.ai（PDF 兼容版，Illustrator 可打开）');
+      done();
+    }).catch(function () {
+      download(new Blob([exportSvgText(1)], { type: 'image/svg+xml' }), '广告源文件.svg');
+      toast('保存 .ai 失败，已改为下载 SVG 源文件');
+      done();
+    });
+  };
+
   /* ---------- 快捷键 ---------- */
   document.addEventListener('keydown', function (e) {
     var tag = (e.target.tagName || '').toLowerCase();
@@ -861,7 +1065,7 @@
     } else if ((e.key === 'Delete' || e.key === 'Backspace') && selected) {
       e.preventDefault(); deleteSelected();
     } else if (e.key === 'Escape') {
-      select(null);
+      if (!wheel.hidden) closeWheel(); else select(null);
     } else if (selected && e.key.indexOf('Arrow') === 0) {
       e.preventDefault();
       var step = e.shiftKey ? 10 : 1;
@@ -883,4 +1087,8 @@
   renderLayers();
   renderLibrary();
   fitView();
+  var adName = new URLSearchParams(location.search).get('ad');
+  if (adName) {
+    toast('已打开广告「' + adName + '」的源文件（测试版示例内容，可直接编辑）');
+  }
 })();

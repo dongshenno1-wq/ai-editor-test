@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>广告编辑器 · 测试版</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;700;900&family=Noto+Sans+Thai:wght@400;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="css/editor.css">
+</head>
+<body>
+<header id="toolbar">
+  <a id="back-link" href="index.html">← 返回广告库</a>
+  <div class="brand">✏️ 广告编辑器 <span class="tag">测试版</span></div>
+  <div class="group">
+    <button id="btn-upload-source" type="button">⬆ 上传源文件</button>
+    <input id="file-source" type="file" accept=".ai,.pdf,.svg,application/pdf,image/svg+xml" hidden>
+    <button id="btn-cutout-upload" type="button">✂️ 上传图片并抠图</button>
+    <input id="file-cutout" type="file" accept="image/*" hidden>
+  </div>
+  <div class="group">
+    <button id="btn-text" type="button">T 文字</button>
+    <button id="btn-shapes" type="button">⬔ 基础图形 ▾</button>
+  </div>
+  <div class="group">
+    <button id="btn-undo" type="button" title="撤销 Ctrl+Z">↩ 撤销</button>
+    <button id="btn-redo" type="button" title="重做 Ctrl+Shift+Z">↪ 重做</button>
+  </div>
+  <div class="group">
+    <button id="btn-zoom-out" type="button">－</button>
+    <span id="zoom-label">100%</span>
+    <button id="btn-zoom-in" type="button">＋</button>
+    <button id="btn-fit" type="button">适应屏幕</button>
+  </div>
+  <div class="group right">
+    <button id="btn-export-svg" type="button">⬇ 下载 SVG</button>
+    <button id="btn-export-png" type="button">⬇ 下载 PNG</button>
+    <button id="btn-save-ai" type="button" class="pri">💾 保存源文件</button>
+  </div>
+</header>
+
+<div id="layout">
+  <aside id="layers-panel">
+    <h3>图层</h3>
+    <ul id="layers"></ul>
+    <p class="hint">👁 显示/隐藏 · 🔒 锁定<br>↑↓ 调整上下顺序<br>刀模线图层已锁定，仅作参考</p>
+  </aside>
+
+  <main id="stage">
+    <div id="viewport">
+      <!-- 示例广告：价格牌样式，600×900 -->
+      <svg id="artboard" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 900" width="600" height="900">
+        <defs>
+          <linearGradient id="bg-grad" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0" stop-color="#fff7ed"/>
+            <stop offset="1" stop-color="#ffe4e6"/>
+          </linearGradient>
+        </defs>
+        <g data-name="背景">
+          <rect x="0" y="0" width="600" height="900" fill="url(#bg-grad)"/>
+          <rect x="0" y="0" width="600" height="150" fill="#b91c1c"/>
+        </g>
+        <g data-name="图形">
+          <circle cx="520" cy="230" r="90" fill="#fecdd3" opacity="0.7"/>
+          <circle cx="70" cy="760" r="110" fill="#fed7aa" opacity="0.7"/>
+          <path d="M470 560 l14 34 37 3 -28 24 9 36 -32 -20 -32 20 9 -36 -28 -24 37 -3 Z" fill="#f5b301"/>
+          <rect x="90" y="600" width="420" height="86" rx="43" fill="#d90429"/>
+        </g>
+        <g data-name="文字">
+          <text x="300" y="98" text-anchor="middle" font-family="'Noto Sans SC',sans-serif" font-size="54" font-weight="900" fill="#ffffff">圣诞特价</text>
+          <text x="300" y="300" text-anchor="middle" font-family="'Noto Sans SC',sans-serif" font-size="64" font-weight="900" fill="#7f1d1d">圣诞小熊毛衣</text>
+          <text x="300" y="368" text-anchor="middle" font-family="'Noto Sans SC',sans-serif" font-size="30" fill="#9a3412">柔软保暖 · 多色可选</text>
+          <text x="300" y="520" text-anchor="middle" font-family="'Noto Sans SC',sans-serif" font-size="96" font-weight="900" fill="#d90429">RM39.90</text>
+          <text x="300" y="660" text-anchor="middle" font-family="'Noto Sans SC',sans-serif" font-size="40" font-weight="700" fill="#ffffff">活动至 12月31日</text>
+        </g>
+        <g data-name="商标">
+          <circle cx="222" cy="772" r="13" fill="#8a5a33"/>
+          <circle cx="258" cy="772" r="13" fill="#8a5a33"/>
+          <circle cx="240" cy="796" r="28" fill="#a9713f"/>
+          <ellipse cx="240" cy="806" rx="14" ry="10" fill="#e8cda6"/>
+          <circle cx="230" cy="790" r="3.6" fill="#2b1c10"/>
+          <circle cx="250" cy="790" r="3.6" fill="#2b1c10"/>
+          <text x="282" y="800" font-family="'Noto Sans SC',sans-serif" font-size="34" font-weight="700" fill="#5b3a1e">NearBear</text>
+          <text x="284" y="832" font-family="'Noto Sans SC',sans-serif" font-size="22" fill="#8a5a33">尼贝熊</text>
+        </g>
+        <g data-name="刀模线" data-locked="1">
+          <rect x="18" y="18" width="564" height="864" fill="none" stroke="#06b6d4" stroke-width="2" stroke-dasharray="10 7"/>
+        </g>
+      </svg>
+    </div>
+    <div id="stage-hint">滚轮缩放 · 拖动空白处平移 · 双击文字改字 · Delete 删除 · Ctrl+D 复制</div>
+  </main>
+
+  <aside id="side-panel">
+    <section id="props-panel">
+      <h3>属性</h3>
+      <div id="props-empty" class="hint">选中画布上的元素后，在这里改颜色、字号等。</div>
+      <div id="props" hidden>
+        <div class="row"><label>名称</label><span id="prop-name"></span></div>
+        <div class="row" id="row-text" hidden><label>文字</label><input id="prop-text" type="text"></div>
+        <div class="row" id="row-font" hidden><label>字体</label>
+          <select id="prop-font">
+            <option value="'Noto Sans SC',sans-serif">Noto Sans SC（中文）</option>
+            <option value="'Noto Sans Thai',sans-serif">Noto Sans Thai（泰文）</option>
+          </select>
+        </div>
+        <div class="row" id="row-fontsize" hidden><label>字号</label><input id="prop-fontsize" type="number" min="6" max="400" step="1"></div>
+        <div class="row" id="row-bold" hidden><label>加粗</label><input id="prop-bold" type="checkbox"></div>
+        <div class="row"><label>填充</label><input id="prop-fill" type="color"><button id="prop-fill-none" type="button" class="mini">无</button></div>
+        <div class="row"><label>描边</label><input id="prop-stroke" type="color"><button id="prop-stroke-none" type="button" class="mini">无</button></div>
+        <div class="row"><label>描边宽</label><input id="prop-stroke-width" type="number" min="0" max="60" step="0.5"></div>
+        <div class="row"><label>不透明</label><input id="prop-opacity" type="range" min="0.05" max="1" step="0.05"></div>
+        <div class="row btns">
+          <button id="prop-duplicate" type="button">复制</button>
+          <button id="prop-delete" type="button" class="danger">删除</button>
+          <button id="prop-cutout" type="button" hidden>✂️ 抠图</button>
+        </div>
+      </div>
+    </section>
+
+    <section id="library-panel">
+      <h3>图形库</h3>
+      <div id="library-grid"></div>
+      <button id="btn-asset-upload" type="button">⬆ 上传素材</button>
+      <input id="file-asset" type="file" accept="image/*,.svg" multiple hidden>
+      <p class="hint">点击素材插入画布。这里与广告库「素材库」共用同一份素材（保存在本机浏览器），在素材库上传的商标会出现在这里。</p>
+    </section>
+  </aside>
+</div>
+
+<!-- 基础图形滚轮表 -->
+<div id="shape-wheel" hidden>
+  <div id="shape-wheel-disc">
+    <div id="shape-wheel-hub">基础图形</div>
+  </div>
+</div>
+
+<div id="toast" hidden></div>
+
+<script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/ort.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/svg2pdf.js@2.2.1/dist/svg2pdf.umd.min.js"></script>
+<script src="js/cutout.js"></script>
+<script src="js/editor.js"></script>
+</body>
+</html>
