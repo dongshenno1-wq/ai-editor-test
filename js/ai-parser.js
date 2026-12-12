@@ -205,7 +205,7 @@
   }
 
   /* ---------------- 元数据（程序头部 2MB） ---------------- */
-  function parseMetadata(headBytes) {
+  function parseMetadata(headBytes, extraText) {
     var head = new TextDecoder('utf-8').decode(headBytes);
     var meta = {};
     function grab(pat, key, cast) {
@@ -223,6 +223,17 @@
     while ((fm = fre.exec(header))) files.push(fm[1].trim());
     if (files.length) meta.documentFiles = files;
     meta.artboards = parseArtboards(head);
+    if (extraText) {
+      // 头部之外的画板元数据行（setup 超过 2MB 时），合并去重
+      var seen = {};
+      meta.artboards.forEach(function (b) {
+        seen[b.name + '|' + b.position1 + '|' + b.position2] = true;
+      });
+      parseArtboards(extraText).forEach(function (b) {
+        var key = b.name + '|' + b.position1 + '|' + b.position2;
+        if (!seen[key]) { seen[key] = true; meta.artboards.push(b); }
+      });
+    }
     return meta;
   }
   function parseArtboards(head) {
@@ -439,6 +450,7 @@
     this.queueLen = 0;
     this.headChunks = [];
     this.headLen = 0;
+    this.artboardLines = [];   // 全程捕获画板元数据行（可能在 2MB 头之后）
     this.totalFed = 0;
   }
   Parser.prototype.count = function (key) {
@@ -574,6 +586,19 @@
     if (s0 >= line.length) return;
     if (line[s0] === 37) {   // '%' 注释行
       var head = latin1(line, s0, Math.min(line.length, s0 + 64));
+      // 画板元数据在 setup 字典里，setup 可达数 MB（符号/笔刷/渐变），
+      // 只看文件头 2MB 会漏掉多画板信息（花车.ai 整幅单画布即此因）。
+      // 全程捕获相关 %_ 行，解析时与头部合并去重。
+      if (head.indexOf('%_') === 0 && this.artboardLines.length < 4000) {
+        var aline = latin1(line);
+        if (aline.indexOf('PositionPoint') >= 0 ||
+            aline.indexOf('RealPoint') >= 0 ||
+            aline.indexOf('RulerOrigin') >= 0 ||
+            aline.indexOf('ArtboardUUID') >= 0 ||
+            aline.indexOf('/UnicodeString (Name)') >= 0) {
+          this.artboardLines.push(utf8Decode(line));
+        }
+      }
       if (head.indexOf('%%BeginData:') === 0) {
         var declared = parseInt(head.split(':')[1], 10);
         this.beginDataDeclared = isNaN(declared) ? null : declared;
@@ -828,6 +853,14 @@
     return g;
   };
   Parser.prototype._popGroup = function () {
+    // 裁剪组（W 压入）是所属 u 组的属性：U 应连同裁剪组一起弹出，
+    // 否则后续兄弟内容会被吞进该组（图层 bbox 跨板、归属误判）。
+    while (this.groupStack.length > 1 &&
+           this.groupStack[this.groupStack.length - 1]
+             .getAttribute('clip-path')) {
+      this.groupStack.pop();
+      if (this.gs.clipDepth > 0) this.gs.clipDepth--;
+    }
     if (this.groupStack.length > 1) this.groupStack.pop();
   };
   Parser.prototype._gradientUrl = function () {
@@ -897,11 +930,19 @@
       record.outputHeight = out.outH;
       var a = matrix[0], b = matrix[1], c = matrix[2],
           d = matrix[3], e = matrix[4], f = matrix[5];
-      this.track(e, f);
-      this.track(e + a * w + c * h, f + b * w + d * h);
+      // AI 位图矩阵约定：(e,f) 是图片左上角在 PS 坐标中的位置，
+      // 数据首行是图片顶行，像素行向下对应 PS 的 -(c,d) 方向。
+      // 直接套矩阵会把照片上下翻转并错位一个图高（花车.ai 模特照
+      // 倒置溢出画框；hello-kitty 的粉色光晕图翻了也看不出来）。
+      // 正确变换 = M ∘ S(1,-1)，即 c、d 取反；笔刷瓦片矩阵
+      // [0.24 0 0 -0.24 x y] 取反后正好落回瓦片矩形，可交叉验证。
+      var disp = [a, b, -c, -d, e, f];
+      [[0, 0], [w, 0], [0, h], [w, h]].forEach(function (p) {
+        this.track(e + a * p[0] - c * p[1], f + b * p[0] - d * p[1]);
+      }, this);
       var img = el('image', {
         href: out.href, width: w, height: h,
-        transform: 'matrix(' + matrix.map(fmt).join(' ') + ')',
+        transform: 'matrix(' + disp.map(fmt).join(' ') + ')',
         preserveAspectRatio: 'none'
       });
       img.setAttributeNS(XLINK, 'xlink:href', out.href);
@@ -1375,19 +1416,28 @@
     var boards = meta.artboards || [];
     if (boards.length < 2) return null;
     var interpretations = [
-      function (b) {  // 位置相对标尺原点
+      function (b) {  // 位置即 PS 坐标（相对标尺原点，y 向上）
+        return [b.position1[0], b.position2[0],
+                b.position1[1], b.position2[1]];
+      },
+      function (b) {  // 位置加标尺原点
         var ro = b.rulerOrigin || [0, 0];
         return [ro[0] + b.position1[0], ro[0] + b.position2[0],
                 ro[1] + b.position1[1], ro[1] + b.position2[1]];
-      },
-      function (b) {  // 位置即 PS 坐标
-        return [b.position1[0], b.position2[0],
-                b.position1[1], b.position2[1]];
       },
       function (b) {  // 位置减标尺原点
         var ro = b.rulerOrigin || [0, 0];
         return [b.position1[0] - ro[0], b.position2[0] - ro[0],
                 b.position1[1] - ro[1], b.position2[1] - ro[1]];
+      },
+      function (b) {  // 位置 y 向下（画布坐标）取反
+        return [b.position1[0], b.position2[0],
+                -b.position1[1], -b.position2[1]];
+      },
+      function (b) {  // 标尺原点为画布坐标：PS = (p.x, ro.y*2 - p.y) 类
+        var ro = b.rulerOrigin || [0, 0];
+        return [b.position1[0] - ro[0], b.position2[0] - ro[0],
+                ro[1] - b.position1[1], ro[1] - b.position2[1]];
       }
     ];
     // 离屏量测图层范围
@@ -1401,9 +1451,41 @@
     document.body.appendChild(tmp);
     var boxes = layers.map(layerBBox);
     tmp.remove();
+    // 按重叠面积归属：大图/裁剪组 bbox 可跨板，中心点判定会误判；
+    // 重叠占图层面积比例最高且 >=0.3（或中心在板内）才算覆盖。
+    function scoreRects(rects) {
+      if (rects.some(function (r) { return !(r.w > 0) || !(r.h > 0); })) {
+        return null;
+      }
+      var covered = 0, overlapSum = 0;
+      var assign = boxes.map(function (box) {
+        if (!box) return -1;
+        var area = Math.max(1, box.w * box.h), bestI = -1, bestRatio = 0;
+        for (var i = 0; i < rects.length; i++) {
+          var r = rects[i];
+          var ox = Math.max(0, Math.min(box.x + box.w, r.x + r.w) -
+            Math.max(box.x, r.x));
+          var oy = Math.max(0, Math.min(box.y + box.h, r.y + r.h) -
+            Math.max(box.y, r.y));
+          var ratio = (ox * oy) / area;
+          var centerIn = box.cx >= r.x && box.cx <= r.x + r.w &&
+            box.cy >= r.y && box.cy <= r.y + r.h;
+          if (centerIn) ratio = Math.max(ratio, 0.3);
+          if (ratio > bestRatio) { bestRatio = ratio; bestI = i; }
+        }
+        if (bestI >= 0 && bestRatio >= 0.3) {
+          covered++; overlapSum += bestRatio;
+          return bestI;
+        }
+        return -1;
+      });
+      var coverage = boxes.length ? covered / boxes.length : 0;
+      return { rects: rects, assign: assign, coverage: coverage,
+               score: coverage + (boxes.length ? overlapSum / boxes.length : 0) * 0.1 };
+    }
     var best = null;
-    interpretations.forEach(function (interp) {
-      var rects = boards.map(function (b) {
+    var rectSets = interpretations.map(function (interp) {
+      return boards.map(function (b) {
         var r = interp(b);
         return {
           name: b.name,
@@ -1411,25 +1493,33 @@
           w: Math.abs(r[1] - r[0]), h: Math.abs(r[3] - r[2])
         };
       });
-      if (rects.some(function (r) { return !(r.w > 0) || !(r.h > 0); })) return;
-      var covered = 0, assign = boxes.map(function (box) {
-        if (!box) return -1;
-        for (var i = 0; i < rects.length; i++) {
-          var r = rects[i];
-          if (box.cx >= r.x && box.cx <= r.x + r.w &&
-              box.cy >= r.y && box.cy <= r.y + r.h) {
-            covered++;
-            return i;
-          }
-        }
-        return -1;
-      });
-      var coverage = boxes.length ? covered / boxes.length : 0;
-      if (!best || coverage > best.coverage) {
-        best = { rects: rects, assign: assign, coverage: coverage };
-      }
     });
-    if (!best || best.coverage < 0.8) return null;
+    // 平移对齐兜底：原点约定不明时，画板相对布局/尺寸仍可信，
+    // 把画板并集中心对齐到内容并集中心再评分（花车类文件）。
+    var validBoxes = boxes.filter(Boolean);
+    if (validBoxes.length && rectSets.length) {
+      var cx0 = Math.min.apply(null, validBoxes.map(function (b) { return b.x; }));
+      var cy0 = Math.min.apply(null, validBoxes.map(function (b) { return b.y; }));
+      var cx1 = Math.max.apply(null, validBoxes.map(function (b) { return b.x + b.w; }));
+      var cy1 = Math.max.apply(null, validBoxes.map(function (b) { return b.y + b.h; }));
+      rectSets.slice().forEach(function (rects) {
+        var rx0 = Math.min.apply(null, rects.map(function (r) { return r.x; }));
+        var ry0 = Math.min.apply(null, rects.map(function (r) { return r.y; }));
+        var rx1 = Math.max.apply(null, rects.map(function (r) { return r.x + r.w; }));
+        var ry1 = Math.max.apply(null, rects.map(function (r) { return r.y + r.h; }));
+        var dx = (cx0 + cx1 - rx0 - rx1) / 2, dy = (cy0 + cy1 - ry0 - ry1) / 2;
+        if (Math.abs(dx) > 1 || Math.abs(dy) > 1) {
+          rectSets.push(rects.map(function (r) {
+            return { name: r.name, x: r.x + dx, y: r.y + dy, w: r.w, h: r.h };
+          }));
+        }
+      });
+    }
+    rectSets.forEach(function (rects) {
+      var s = scoreRects(rects);
+      if (s && (!best || s.score > best.score)) best = s;
+    });
+    if (!best || best.coverage < 0.55) return null;
     var perBoard = best.rects.map(function () { return []; });
     var orphan = [];
     layers.forEach(function (layer, i) {
@@ -1660,7 +1750,7 @@
         headBytes.set(c, off);
         off += c.length;
       });
-      var meta = parseMetadata(headBytes);
+      var meta = parseMetadata(headBytes, parser.artboardLines.join('\n'));
       var artboards = buildArtboards(parser, meta);
       var contentCount = (parser.counts.paths || 0) +
         (parser.counts.rasters || 0) + (parser.counts.text_runs || 0) +
