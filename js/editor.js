@@ -922,7 +922,8 @@
   var PDF_WORKER = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
   // AI 是 PDF 兼容格式：用 PDF.js 把第一页转成 SVG 载入编辑；
   // 转不了就渲染成高清图作锁定参考图层（测试版做法，正式版由服务器转换）
-  function openPdfSource(file) {
+  function openPdfSource(file, displayName) {
+    var label = displayName || file.name;
     if (!window.pdfjsLib) {
       return Promise.reject(new Error('PDF 转换组件没加载出来，请检查网络后重试'));
     }
@@ -949,7 +950,7 @@
               '<image href="' + canvas.toDataURL('image/png') +
               '" x="0" y="0" width="' + w + '" height="' + h + '"/></g></svg>';
             if (!loadSvgText(svg)) throw new Error('源文件打开失败');
-            toast('测试版转换未成功，已把「' + file.name +
+            toast('测试版转换未成功，已把「' + label +
               '」作为参考图层打开（锁定），可在上面加文字/图形' + pageNote);
           });
         }
@@ -974,7 +975,7 @@
               bb.y < vb[1] + vb[3] && bb.y + bb.height > vb[1];
           } catch (e) { ok = false; }
           if (!ok) return fallbackImage();
-          toast('已打开源文件「' + file.name + '」，可直接编辑' + pageNote);
+          toast('已打开源文件「' + label + '」，可直接编辑' + pageNote);
         }).catch(function () {
           return fallbackImage();
         });
@@ -986,26 +987,32 @@
     });
   }
 
+  // 打开一个源文件（工具栏上传与广告库卡片进入共用同一条路径）
+  function openSourceFile(file, displayName) {
+    var ext = (file.name.split('.').pop() || '').toLowerCase();
+    var label = displayName || file.name;
+    var btn = $('#btn-upload-source');
+    if (ext === 'svg') {
+      return file.text().then(function (text) {
+        if (loadSvgText(text)) toast('已打开源文件「' + label + '」');
+        else toast('这个 SVG 源文件读不出来');
+      });
+    }
+    if (ext === 'ai' || ext === 'pdf') {
+      setBusy(btn, true, '⏳ 正在打开源文件…');
+      return openPdfSource(file, label).catch(function (err) {
+        toast(err.message);
+      }).then(function () { setBusy(btn, false); });
+    }
+    toast('只支持 .ai / .pdf / .svg 源文件');
+    return Promise.resolve();
+  }
+
   $('#btn-upload-source').onclick = function () { $('#file-source').click(); };
   $('#file-source').addEventListener('change', function () {
     var file = this.files[0];
     this.value = '';
-    if (!file) return;
-    var ext = (file.name.split('.').pop() || '').toLowerCase();
-    var btn = $('#btn-upload-source');
-    if (ext === 'svg') {
-      file.text().then(function (text) {
-        if (loadSvgText(text)) toast('已打开源文件「' + file.name + '」');
-        else toast('这个 SVG 源文件读不出来');
-      });
-    } else if (ext === 'ai' || ext === 'pdf') {
-      setBusy(btn, true, '⏳ 正在打开源文件…');
-      openPdfSource(file).catch(function (err) {
-        toast(err.message);
-      }).then(function () { setBusy(btn, false); });
-    } else {
-      toast('只支持 .ai / .pdf / .svg 源文件');
-    }
+    if (file) openSourceFile(file);
   });
 
   /* 下载示例源文件：samples/ 下的 base64 分片拼回 PDF 兼容版 .ai，
@@ -1161,8 +1168,23 @@
   renderLayers();
   renderLibrary();
   fitView();
-  var adName = new URLSearchParams(location.search).get('ad');
-  if (adName) {
+  var params = new URLSearchParams(location.search);
+  var adId = params.get('adId');
+  var adName = params.get('ad');
+  if (adId && window.NearBearAdsDB) {
+    // 从广告库卡片进入：取回本机存的源文件，走与「上传源文件」相同的转换
+    NearBearAdsDB.getAd(adId).then(function (ad) {
+      if (!ad || !ad.blob) {
+        toast('这个广告找不到了（可能已删除），已打开示例广告');
+        return;
+      }
+      var file = new File([ad.blob], ad.fileName,
+        { type: ad.blob.type || 'application/octet-stream' });
+      openSourceFile(file, ad.name);
+    }).catch(function () {
+      toast('这个广告找不到了（可能已删除），已打开示例广告');
+    });
+  } else if (adName) {
     toast('已打开广告「' + adName + '」的源文件（测试版示例内容，可直接编辑）');
   }
 })();

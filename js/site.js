@@ -1,7 +1,9 @@
 /*
  * 设计文件库 · 整站预览（测试版）
- * 首页广告库 + 素材库窗口。数据为示例；素材与编辑页图形库共用
- * localStorage（nearbear-assets-v1），正式版素材存服务器、广告数据走接口。
+ * 首页广告库 + 素材库窗口。示例广告为内置数据；「上传广告」导入的源文件
+ * 存本机 IndexedDB（js/ads-db.js），卡片与示例广告混排，点「编辑源文件」
+ * 带 adId 进编辑页打开。素材与编辑页图形库共用 localStorage
+ * （nearbear-assets-v1）。正式版广告/素材都存服务器、走接口。
  */
 (function () {
   'use strict';
@@ -56,13 +58,23 @@
       '</svg>';
   }
 
-  var state = { region: 'my', folder: '全部', view: 'ads', assetCat: '全部' };
+  var state = { region: 'my', folder: '全部', view: 'ads', assetCat: '全部',
+                userAds: [] };
+
+  function userAdsInRegion() {
+    return state.userAds.filter(function (a) { return a.region === state.region; });
+  }
+  function fmtDate(ts) {
+    var d = new Date(ts);
+    function p(n) { return (n < 10 ? '0' : '') + n; }
+    return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate());
+  }
 
   /* ---------- 广告库 ---------- */
   function renderFolders() {
     var ul = $('#folder-list');
     ul.innerHTML = '';
-    var ads = ADS[state.region];
+    var ads = ADS[state.region].concat(userAdsInRegion());
     ['全部'].concat(FOLDERS).forEach(function (name) {
       var li = document.createElement('li');
       if (state.view === 'ads' && state.folder === name) li.className = 'active';
@@ -85,9 +97,12 @@
 
   function currentAds() {
     var kw = $('#q').value.trim().toLowerCase();
-    var list = ADS[state.region].filter(function (a) {
+    // 用户上传的广告排在示例前面参与排序（同日期时靠前，最新上传在最上）
+    var list = userAdsInRegion().concat(ADS[state.region]).filter(function (a) {
       if (state.folder !== '全部' && a.folder !== state.folder) return false;
-      if (kw && (a.name + a.title + a.sub).toLowerCase().indexOf(kw) < 0) return false;
+      var hay = a.user ? (a.name + a.folder)
+        : (a.name + a.title + a.sub);
+      if (kw && hay.toLowerCase().indexOf(kw) < 0) return false;
       return true;
     });
     var sort = $('#sort').value;
@@ -100,17 +115,41 @@
     return list;
   }
 
-  function downloadSample(ad) {
-    var blob = new Blob([thumbSvg(ad)], { type: 'image/svg+xml' });
+  function downloadBlob(blob, fileName) {
     var a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
-    a.download = ad.name + '.svg';
+    a.download = fileName;
     a.click();
     setTimeout(function () { URL.revokeObjectURL(a.href); }, 4000);
+  }
+  function downloadSample(ad) {
+    downloadBlob(new Blob([thumbSvg(ad)], { type: 'image/svg+xml' }),
+      ad.name + '.svg');
     toast('测试版下载的是示例 SVG，正式版将下载该广告的源文件');
   }
   function editAd(ad) {
-    location.href = 'edit.html?ad=' + encodeURIComponent(ad.name);
+    location.href = ad.user
+      ? 'edit.html?adId=' + encodeURIComponent(ad.id)
+      : 'edit.html?ad=' + encodeURIComponent(ad.name);
+  }
+  function downloadAd(ad) {
+    if (ad.user) {
+      downloadBlob(ad.blob, ad.fileName);
+      toast('已下载源文件「' + ad.fileName + '」');
+    } else downloadSample(ad);
+  }
+  function deleteUserAd(ad) {
+    if (!confirm('删除广告「' + ad.name + '」？源文件会一起从本机删掉。')) return;
+    NearBearAdsDB.deleteAd(ad.id).then(function () {
+      state.userAds = state.userAds.filter(function (a) { return a.id !== ad.id; });
+      $('#viewer').hidden = true;
+      renderAll();
+      toast('已删除广告「' + ad.name + '」');
+    }).catch(function (err) { toast(err.message); });
+  }
+  function userThumbHtml(ad) {
+    if (ad.thumb) return '<img alt="">';
+    return '<div class="thumb-ph">.' + esc(ad.ext) + '<small>源文件</small></div>';
   }
 
   function renderAds() {
@@ -123,21 +162,30 @@
     $('#empty').hidden = list.length > 0;
     list.forEach(function (ad) {
       var card = document.createElement('div');
-      card.className = 'card';
+      card.className = 'card' + (ad.user ? ' user-ad' : '');
+      if (ad.user) card.dataset.adId = ad.id;
       card.innerHTML =
-        '<div class="thumb">' + thumbSvg(ad) + '</div>' +
+        '<div class="thumb">' + (ad.user ? userThumbHtml(ad) : thumbSvg(ad)) + '</div>' +
         '<div class="meta"><div class="name"></div>' +
         '<div class="sub"></div></div>' +
         '<div class="act">' +
         '<button type="button" data-act="view">查看</button>' +
         '<button type="button" data-act="edit" class="pri">编辑源文件</button>' +
-        '<button type="button" data-act="dl">下载源文件</button></div>';
+        '<button type="button" data-act="dl">下载源文件</button>' +
+        (ad.user
+          ? '<button type="button" data-act="del" class="danger del-btn" title="删除这个广告">删除</button>'
+          : '') +
+        '</div>';
+      if (ad.user && ad.thumb) card.querySelector('.thumb img').src = ad.thumb;
       card.querySelector('.name').textContent = ad.name;
       card.querySelector('.sub').textContent =
-        ad.folder + ' · ' + ad.date + ' · 预览图 + 源文件';
+        ad.folder + ' · ' + ad.date + ' · 预览图 + 源文件' +
+        (ad.user ? ' · 我上传的' : '');
       card.querySelector('[data-act="view"]').onclick = function () { openViewer(ad); };
       card.querySelector('[data-act="edit"]').onclick = function () { editAd(ad); };
-      card.querySelector('[data-act="dl"]').onclick = function () { downloadSample(ad); };
+      card.querySelector('[data-act="dl"]').onclick = function () { downloadAd(ad); };
+      var delBtn = card.querySelector('[data-act="del"]');
+      if (delBtn) delBtn.onclick = function () { deleteUserAd(ad); };
       grid.appendChild(card);
     });
   }
@@ -145,11 +193,18 @@
   var viewerAd = null;
   function openViewer(ad) {
     viewerAd = ad;
-    $('#viewer-preview').innerHTML = thumbSvg(ad);
+    var preview = $('#viewer-preview');
+    if (ad.user) {
+      preview.innerHTML = userThumbHtml(ad);
+      if (ad.thumb) preview.querySelector('img').src = ad.thumb;
+    } else {
+      preview.innerHTML = thumbSvg(ad);
+    }
     $('#viewer-name').textContent = ad.name;
     $('#viewer-sub').textContent =
       (state.region === 'th' ? '泰国' : '马来') + ' · ' + ad.folder + ' · ' +
-      ad.date + ' · 预览图 + 源文件（测试版示例）';
+      ad.date + ' · 预览图 + 源文件' +
+      (ad.user ? '（我上传的：' + ad.fileName + '）' : '（测试版示例）');
     $('#viewer').hidden = false;
   }
   $('#viewer-close').onclick = function () { $('#viewer').hidden = true; };
@@ -157,7 +212,7 @@
     if (e.target === this) this.hidden = true;
   });
   $('#viewer-edit').onclick = function () { if (viewerAd) editAd(viewerAd); };
-  $('#viewer-download').onclick = function () { if (viewerAd) downloadSample(viewerAd); };
+  $('#viewer-download').onclick = function () { if (viewerAd) downloadAd(viewerAd); };
 
   /* ---------- 素材库（与编辑页图形库共享） ---------- */
   var BUILTIN_ASSETS = [
@@ -304,9 +359,82 @@
   $('#logout').onclick = function () { toast('测试版无需登录，正式版这里退出账号'); };
   $('#add-folder').onclick = function () { toast('测试版文件夹为示例，正式版可新建'); };
   $('#gen-btn').onclick = function () { toast('「✨ 做广告」正式版在此打开自动出图，测试版先看编辑页'); };
-  $('#upload-ad-btn').onclick = function () {
-    toast('正式版在此上传广告（预览图 + 源文件）；测试版可去编辑页「上传源文件」试打开 AI');
-  };
+
+  /* ---------- 上传广告：导入源文件 → 卡片进广告库 ---------- */
+  var PDF_WORKER = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+  // 生成卡片缩略图：AI/PDF 用 PDF.js 渲染第一页，SVG 直接用文件本身；
+  // 失败返回 null，卡片用占位图，广告照样入库
+  function makeThumb(file, ext) {
+    if (ext === 'svg') {
+      return file.text().then(function (text) {
+        return 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(text);
+      }).catch(function () { return null; });
+    }
+    if (!window.pdfjsLib) return Promise.resolve(null);
+    pdfjsLib.GlobalWorkerOptions.workerSrc = PDF_WORKER;
+    return file.arrayBuffer().then(function (buf) {
+      return pdfjsLib.getDocument({ data: buf }).promise;
+    }).then(function (pdf) {
+      return pdf.getPage(1);
+    }).then(function (page) {
+      var base = page.getViewport({ scale: 1 });
+      var scale = Math.min(400 / base.width, 2);
+      var vp = page.getViewport({ scale: scale });
+      var canvas = document.createElement('canvas');
+      canvas.width = Math.ceil(vp.width);
+      canvas.height = Math.ceil(vp.height);
+      var ctx = canvas.getContext('2d');
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      return page.render({ canvasContext: ctx, viewport: vp }).promise
+        .then(function () { return canvas.toDataURL('image/jpeg', 0.85); });
+    }).catch(function () { return null; });
+  }
+
+  $('#upload-ad-btn').onclick = function () { $('#ad-file').click(); };
+  $('#ad-file').addEventListener('change', function () {
+    var file = this.files[0];
+    this.value = '';
+    if (!file) return;
+    var ext = (file.name.split('.').pop() || '').toLowerCase();
+    if (ext !== 'ai' && ext !== 'pdf' && ext !== 'svg') {
+      toast('只支持 .ai / .pdf / .svg 源文件');
+      return;
+    }
+    var btn = $('#upload-ad-btn');
+    var oldText = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = '⏳ 正在导入…';
+    var folder = FOLDERS.indexOf(state.folder) >= 0 ? state.folder : '价格牌';
+    makeThumb(file, ext).then(function (thumb) {
+      var record = {
+        id: 'ad-' + Date.now().toString(36) +
+          Math.random().toString(36).slice(2, 8),
+        name: file.name.replace(/\.[^.]+$/, '') || file.name,
+        fileName: file.name,
+        folder: folder,
+        region: state.region,
+        createdAt: Date.now(),
+        ext: ext,
+        thumb: thumb,
+        blob: file
+      };
+      return NearBearAdsDB.addAd(record).then(function () { return record; });
+    }).then(function (record) {
+      record.user = true;
+      record.date = fmtDate(record.createdAt);
+      state.userAds.unshift(record);
+      state.view = 'ads';
+      $('#q').value = ''; // 清掉搜索词，保证新卡片看得见
+      renderAll();
+      toast('广告已导入「' + record.name + '」，点卡片「编辑源文件」打开编辑');
+    }).catch(function (err) {
+      toast(err.message || '广告导入失败');
+    }).then(function () {
+      btn.disabled = false;
+      btn.textContent = oldText;
+    });
+  });
   $('#upload-file-btn').onclick = function () { toast('正式版在此上传文件，测试版为示例'); };
   $('#q').addEventListener('input', renderAds);
   $('#sort').addEventListener('change', renderAds);
@@ -323,4 +451,15 @@
     if (state.view === 'ads') renderAds(); else renderAssets();
   }
   renderAll();
+  // 读回本机存的用户广告（刷新后还在）
+  if (window.NearBearAdsDB) {
+    NearBearAdsDB.listAds().then(function (list) {
+      state.userAds = list.map(function (a) {
+        a.user = true;
+        a.date = fmtDate(a.createdAt);
+        return a;
+      });
+      renderAll();
+    }).catch(function () { /* 读不出来就只显示示例广告 */ });
+  }
 })();
