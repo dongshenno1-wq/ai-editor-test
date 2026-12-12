@@ -859,18 +859,35 @@
   };
 
   /* ---------- 上传源文件（SVG / AI / PDF） ---------- */
+  // 深拷贝导入的 SVG 节点并规范化标签名：PDF.js SVGGraphics 生成的是
+  // 带 svg: 前缀的标签（<svg:g>/<svg:path>…），经 innerHTML 字符串搬运后
+  // 浏览器不认、整幅空白；这里逐个重建为无前缀的 SVG 元素再插入。
+  // 顺带清理脚本与事件属性，避免导入文件带入可执行内容。
+  function cloneSvgNode(node) {
+    if (node.nodeType === 3 || node.nodeType === 4) {
+      return document.createTextNode(node.nodeValue);
+    }
+    if (node.nodeType !== 1) return null;
+    var name = node.localName || node.tagName;
+    if (name === 'script') return null;
+    var el = document.createElementNS(node.namespaceURI || SVGNS, name);
+    Array.prototype.slice.call(node.attributes).forEach(function (attr) {
+      if (/^on/i.test(attr.name)) return;
+      if (attr.name === 'xmlns' || attr.name.indexOf('xmlns:') === 0) return;
+      if (attr.namespaceURI) el.setAttributeNS(attr.namespaceURI, attr.name, attr.value);
+      else el.setAttribute(attr.name, attr.value);
+    });
+    Array.prototype.slice.call(node.childNodes).forEach(function (child) {
+      var c = cloneSvgNode(child);
+      if (c) el.appendChild(c);
+    });
+    return el;
+  }
   // 把一段 SVG 文本载入画布成为可编辑内容；wrapName 不为空时整组包成一个图层
   function loadSvgText(text, wrapName) {
     var doc = new DOMParser().parseFromString(text, 'image/svg+xml');
     var src = doc.querySelector('svg');
     if (!src || doc.querySelector('parsererror')) return false;
-    // 清理脚本与事件属性，避免导入文件带入可执行内容
-    src.querySelectorAll('script').forEach(function (n) { n.remove(); });
-    src.querySelectorAll('*').forEach(function (n) {
-      Array.prototype.slice.call(n.attributes).forEach(function (attr) {
-        if (/^on/i.test(attr.name)) n.removeAttribute(attr.name);
-      });
-    });
     var vb = src.getAttribute('viewBox');
     if (!vb) {
       var w = parseFloat(src.getAttribute('width')) || 600;
@@ -881,15 +898,17 @@
     var parts = vb.split(/[\s,]+/).map(Number);
     artboard.setAttribute('width', parts[2]);
     artboard.setAttribute('height', parts[3]);
+    while (artboard.firstChild) artboard.removeChild(artboard.firstChild);
+    var host = artboard;
     if (wrapName) {
-      artboard.innerHTML = '';
-      var g = document.createElementNS(SVGNS, 'g');
-      g.dataset.name = wrapName;
-      g.innerHTML = src.innerHTML;
-      artboard.appendChild(g);
-    } else {
-      artboard.innerHTML = src.innerHTML;
+      host = document.createElementNS(SVGNS, 'g');
+      host.dataset.name = wrapName;
+      artboard.appendChild(host);
     }
+    Array.prototype.slice.call(src.childNodes).forEach(function (child) {
+      var c = cloneSvgNode(child);
+      if (c) host.appendChild(c);
+    });
     overlay = document.createElementNS(SVGNS, 'g');
     overlay.id = '__overlay';
     artboard.appendChild(overlay);
@@ -942,6 +961,19 @@
         }).then(function (svgEl) {
           var text = new XMLSerializer().serializeToString(svgEl);
           if (!loadSvgText(text, '源文件')) throw new Error('转换结果读不出来');
+          // 安全网：转换结果若为空或完全落在画板外，退回参考图层，
+          // 不能报成功却给一张白画布
+          var grp = artboard.querySelector(':scope > g[data-name="源文件"]');
+          var vb = (artboard.getAttribute('viewBox') || '0 0 0 0')
+            .split(/[\s,]+/).map(Number);
+          var ok = false;
+          try {
+            var bb = grp.getBBox();
+            ok = bb.width > 0 && bb.height > 0 &&
+              bb.x < vb[0] + vb[2] && bb.x + bb.width > vb[0] &&
+              bb.y < vb[1] + vb[3] && bb.y + bb.height > vb[1];
+          } catch (e) { ok = false; }
+          if (!ok) return fallbackImage();
           toast('已打开源文件「' + file.name + '」，可直接编辑' + pageNote);
         }).catch(function () {
           return fallbackImage();
